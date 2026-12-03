@@ -12,6 +12,4 @@ export const CONFIG = {
   COMPANY: 'UGENECELL',
   COMPANY_KO: '유진셀',
   COMPANY_NOTE: '바디텍메드 계열사',
-  // 저장소 안의 특정 페이지(예: 복원 연습용)가 미리 넣어 둔 값으로 덮어씀. 주소창 값으로는 바꿀 수 없음
-  ...(globalThis.APP_CONFIG_OVERRIDE || {}),
 };
