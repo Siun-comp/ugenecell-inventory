@@ -2,6 +2,7 @@
 import { store, refreshPurposes, esc, fmtQty, modal, toast, locationOptions, locationPath, options, categorySelects, bindCategorySelects, STATUSES, statusBadge, fmtDate, daysUntil, debounce, expiryBadge } from './ui.js';
 import { icon } from './icons.js';
 import { attachProductPicker } from './picker.js';
+import { suggestFromBarcode, sourceNote } from './lookup.js';
 import { scanWithCamera, parseBarcode, gtinFromRaw, lookupGs1 } from './scanner.js';
 
 const api = () => store.api;
@@ -249,7 +250,14 @@ export function bindGtinField(root) {
     const g = gtinFromRaw(raw);
     if (!g) { toast('제품코드(GTIN)가 없는 바코드입니다. 숫자를 직접 입력하세요.', 'error'); return; }
     input.value = g;
-    toast(`GTIN ${g} 을 넣었습니다.`);
+    const f = input.form;
+    if (f && !f.elements.name.value.trim()) {   // 새 제품이면 자동 채움
+      toast(`GTIN ${g} 을 넣었습니다. 제품 정보를 찾는 중…`);
+      const s = await suggestFromBarcode(raw, []);
+      let filled = 0;
+      for (const k of ['name', 'company', 'cat_no', 'description']) if (s.info[k] && f.elements[k] && !f.elements[k].value.trim()) { f.elements[k].value = s.info[k]; filled++; }
+      toast(filled ? `✔ ${sourceNote(s)}` : '자동으로 찾은 정보가 없습니다. 직접 입력하거나 GS1으로 조회하세요.', filled ? 'ok' : 'error');
+    } else toast(`GTIN ${g} 을 넣었습니다.`);
   });
   root.querySelector('[data-gs1]')?.addEventListener('click', () => lookupGs1(gtinFromRaw(input.value) || input.value.replace(/\D/g, '')));
 }

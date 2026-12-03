@@ -485,3 +485,4 @@ label[hidden] { display: none; }
 .bb-table input, .bb-table select { height: 32px; width: 100%; min-width: 90px; }
 .bb-table .unit-in { width: 70px; min-width: 60px; flex: none; }
 .table tr.muted-row td { color: var(--muted); background: var(--bg); }
+.found-note { color: var(--green); font-weight: 600; }

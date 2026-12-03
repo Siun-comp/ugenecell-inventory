@@ -2,6 +2,7 @@
 import { store, esc, $, fmtQty, fmtDateTime, today, options, STATUSES, categorySelects, bindCategorySelects, catTag, locationOptions, toast, refreshAlertBadge } from '../ui.js';
 import { scanButton, attachScan } from '../scanner.js';
 import { attachProductPicker } from '../picker.js';
+import { suggestFromBarcode, sourceNote } from '../lookup.js';
 import { icon } from '../icons.js';
 
 let lastLoc = '';
@@ -72,6 +73,7 @@ export async function render(root) {
   let products = [];
   let mode = 'pick';          // 'pick' | 'new'
   let pendingGtin = '';
+  let pendingInfo = null;   // 처음 보는 바코드에서 찾은 제품 정보(제안)
 
   const loadProducts = async () => {
     products = (await store.api.rpc('list_products')).filter((p) => p.active);
@@ -97,7 +99,8 @@ export async function render(root) {
       picker.clear(); showInfo(null);
       if (name) f.n_name.value = name;
       $('#quick-gtin').hidden = !pendingGtin;
-      $('#quick-gtin').innerHTML = pendingGtin ? `${icon('barcode', 14)} 바코드 GTIN ${pendingGtin} 이(가) 이 제품에 연결됩니다.` : '';
+      $('#quick-gtin').innerHTML = pendingGtin ? `${icon('barcode', 14)} 바코드 GTIN ${pendingGtin} 이(가) 이 제품에 연결됩니다.${pendingInfo?.sources?.length ? `<br><span class="found-note">✔ ${esc(sourceNote(pendingInfo))}</span>` : ''}` : '';
+      if (pendingInfo && pendingInfo !== 'loading') for (const [k, el] of [['name', f.n_name], ['company', f.n_company], ['cat_no', f.n_cat_no]]) if (pendingInfo.info[k] && !el.value.trim()) el.value = pendingInfo.info[k];
       (f.n_name.value ? f.n_company : f.n_name).focus();
     }
     renderLink();
@@ -116,7 +119,9 @@ export async function render(root) {
     if (!pendingGtin || mode === 'new') { box.hidden = true; return; }
     box.hidden = false;
     box.className = 'warn-box';
-    box.innerHTML = `<div>처음 보는 바코드입니다 (GTIN ${pendingGtin}).<br>
+    const info = pendingInfo?.info || {};
+    box.innerHTML = `<div>처음 보는 바코드입니다 (GTIN ${pendingGtin}).
+      ${pendingInfo === 'loading' ? '<br><span class="muted">제품 정보를 찾는 중…</span>' : info.name || info.cat_no ? `<br><span class="found-note">✔ 찾은 정보: <b>${esc(info.name || '')}</b> ${esc([info.company, info.cat_no].filter(Boolean).join(' · '))} (${esc(pendingInfo.sources.join(' + '))})</span>` : ''}<br>
       ${sel ? `선택한 <b>${esc(sel.name)}</b>에 연결하거나, 새 제품으로 등록하세요.` : '아래에서 기존 제품을 검색해 고르거나, 새 제품으로 등록하세요.'}
       <div class="row" style="margin-top:8px">
         ${sel ? '<button type="button" class="btn sm primary" id="do-link">이 제품에 연결</button>' : ''}
@@ -142,10 +147,21 @@ export async function render(root) {
   attachScan(f, { onResult: (r) => {
     if (r.lot) f.lot_no.value = r.lot;
     if (r.expiry) f.expiry_date.value = r.expiry;
-    pendingGtin = '';
+    pendingGtin = ''; pendingInfo = null;
     const hit = (r.gtin && products.find((p) => p.gtin === r.gtin)) || products.find((p) => p.cat_no.toLowerCase() === r.raw.toLowerCase());
     if (hit) { setMode('pick'); picker.set(hit); showInfo(hit); f.qty.focus(); }
-    else if (r.gtin) { pendingGtin = r.gtin; if (mode === 'new') setMode('new'); }
+    else if (r.gtin) {
+      pendingGtin = r.gtin; pendingInfo = 'loading';
+      if (mode === 'new') setMode('new');
+      const gtinNow = r.gtin;
+      suggestFromBarcode(r, products).then((s) => {
+        if (pendingGtin !== gtinNow) return;   // 그 사이 다른 바코드를 찍음
+        pendingInfo = s;
+        if (s.match) { setMode('pick'); picker.set(s.match); showInfo(s.match); toast(`바코드 속 Cat#가 같은 "${s.match.name}"을(를) 골랐습니다. 맞으면 [이 제품에 연결]을 누르세요.`); }
+        else if (mode === 'new') setMode('new');
+        renderLink();
+      });
+    }
     else { setMode('pick'); $('#prod-search').value = r.raw; $('#prod-search').dispatchEvent(new Event('input')); }
     renderLink();
   } });

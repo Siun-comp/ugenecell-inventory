@@ -1,9 +1,10 @@
 // 바코드로 제품 미리 등록: ① 한 개씩 / ③ 연속 스캔 일괄 등록 (재고 입고 없이 제품만)
-import { store, esc, modal, toast, categoryNames, options } from './ui.js';
+import { store, esc, modal, toast, confirmBox, categoryNames, options } from './ui.js';
 import { icon } from './icons.js';
 import { scanWithCamera, scanContinuous, gtinFromRaw, lookupGs1 } from './scanner.js';
 import { openProductModal } from './actions.js';
 import { attachProductPicker, productLabel } from './picker.js';
+import { suggestFromBarcode, sourceNote } from './lookup.js';
 
 const api = () => store.api;
 
@@ -22,19 +23,29 @@ export async function registerByBarcode() {
       });
     },
     onSubmit: (f, d) => {
-      const gtin = gtinFromRaw(d.code.trim());
-      if (!gtin) throw new Error('제품코드(GTIN)를 읽지 못했습니다. 숫자 8~14자리 또는 GS1 바코드인지 확인하세요.');
-      return gtin;
+      const raw = d.code.trim();
+      if (!gtinFromRaw(raw)) throw new Error('제품코드(GTIN)를 읽지 못했습니다. 숫자 8~14자리 또는 GS1 바코드인지 확인하세요.');
+      return raw;
     },
   });
   if (!g) return false;
+  const raw = g, gtin = gtinFromRaw(raw);
   const products = await api().rpc('list_products');
-  const hit = products.find((p) => p.gtin === g);
+  const hit = products.find((p) => p.gtin === gtin);
   if (hit) { toast(`이미 등록된 바코드입니다: ${hit.name} (${hit.company} · ${hit.cat_no})`); return false; }
+  toast('처음 보는 바코드입니다. 제품 정보를 찾는 중…');
+  const s = await suggestFromBarcode(raw, products.filter((p) => p.active));
+  if (s.match && await confirmBox('같은 Cat# 제품이 있습니다',
+      `바코드 속 Cat# <b>${esc(s.info.cat_no)}</b>와 같은 제품 <b>${esc(s.match.name)}</b> (${esc(s.match.company)})이 이미 있습니다.<br>이 바코드를 그 제품에 연결할까요?`, { label: '연결' })) {
+    await api().rpc('link_gtin', { p_product: s.match.id, p_gtin: gtin });
+    toast(`${s.match.name}에 바코드를 연결했습니다.`);
+    return true;
+  }
+  const found = Object.keys(s.info).length > 0;
   const id = await openProductModal({
-    gtin: g, title: '바코드로 새 제품 등록',
-    notice: `<div class="summary small">GTIN <b>${esc(g)}</b> — 처음 보는 바코드입니다. 제품 정보를 입력하세요.
-      모르면 아래 <b>GS1</b> 버튼으로 제조사·제품을 조회할 수 있습니다. 기존 제품에 연결하려면 그 제품을 수정해서 GTIN 칸에 찍으세요.</div>`,
+    gtin, ...s.info, title: '바코드로 새 제품 등록',
+    notice: `<div class="summary small">GTIN <b>${esc(gtin)}</b> — 처음 보는 바코드입니다.
+      ${found ? `<br><span class="found-note">✔ ${esc(sourceNote(s))}</span>` : '<br>자동으로 찾은 정보가 없습니다. 제품 정보를 입력하세요. 모르면 아래 <b>GS1</b> 버튼으로 조회할 수 있습니다.'}</div>`,
   });
   return !!id;
 }
@@ -55,8 +66,17 @@ export async function bulkBarcodeRegister() {
     if (!gtin) return `읽었지만 제품코드가 없는 바코드: ${raw}`;
     if (rows.some((r) => r.gtin === gtin)) return `이미 목록에 있음: ${gtin}`;
     const hit = products.find((p) => p.gtin === gtin);
-    rows.unshift(hit ? { gtin, status: 'exists', product: hit.name } : { gtin, status: 'new', mode: 'new', name: '', company: '', cat_no: '', unit: '', category: cats[0] });
+    const r = hit ? { gtin, status: 'exists', product: hit.name } : { gtin, status: 'new', mode: 'new', name: '', company: '', cat_no: '', unit: '', category: cats[0], looking: true };
+    rows.unshift(r);
     saveDraft(rows); draw();
+    if (!hit) {
+      suggestFromBarcode(raw, products).then((s) => {
+        r.looking = false;
+        if (s.match) { r.mode = 'link'; r.linkId = s.match.id; r.linkLabel = productLabel(s.match); r.source = 'Cat# 일치하는 기존 제품'; }
+        else { for (const k of ['name', 'company', 'cat_no']) if (s.info[k] && !r[k]) r[k] = s.info[k]; if (s.sources.length) r.source = s.sources.join(' + '); }
+        saveDraft(rows); draw();
+      });
+    }
     return hit ? `이미 등록됨: ${hit.name}` : `새 바코드 추가: ${gtin}`;
   };
 
@@ -65,6 +85,7 @@ export async function bulkBarcodeRegister() {
     ? `<tr class="muted-row"><td class="card-title"><b>${esc(r.gtin)}</b></td><td colspan="4" data-label="상태">이미 등록됨 · ${esc(r.product)}</td><td class="card-actions"><button type="button" class="btn sm" data-del="${i}">빼기</button></td></tr>`
     : `<tr data-i="${i}">
         <td class="card-title"><b>${esc(r.gtin)}</b>
+          ${r.looking ? '<div class="muted small">정보 찾는 중…</div>' : r.source ? `<div class="found-note small">✔ ${esc(r.source)}</div>` : ''}
           <div class="seg seg-sm"><label><input type="radio" name="m${i}" value="new" ${r.mode === 'new' ? 'checked' : ''} data-f="mode"> 새 제품</label>
           <label><input type="radio" name="m${i}" value="link" ${r.mode === 'link' ? 'checked' : ''} data-f="mode"> 기존 제품에 연결</label></div></td>
         ${r.mode === 'link'

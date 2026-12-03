@@ -23,7 +23,7 @@ function yymmdd(s) {
 
 export function parseBarcode(input) {
   let raw = String(input || '').trim();
-  const res = { raw, gs1: false, gtin: '', lot: '', expiry: '', serial: '', ai: {} };
+  const res = { raw, gs1: false, gtin: '', lot: '', expiry: '', serial: '', itemCode: '', ai: {} };
   if (!raw) return res;
   raw = raw.replace(/^\](d2|C1|Q3|e0|J1)/, '').replace(/^\x1d/, '');
 
@@ -53,6 +53,8 @@ export function parseBarcode(input) {
     res.lot = (res.ai['10'] || '').replace(new RegExp(GS, 'g'), '');
     res.expiry = yymmdd(res.ai['17'] || '');
     res.serial = res.ai['21'] || '';
+    // (240) 추가 품목 식별 = 제조사 품목 코드(카탈로그 번호). 예: Sigma-Aldrich Smart Label
+    res.itemCode = (res.ai['240'] || '').trim();
   } else if (/^\d{8}$|^\d{12,14}$/.test(raw)) {
     res.gtin = raw.padStart(14, '0'); // EAN/UPC 단독
   }
@@ -65,6 +67,7 @@ export function describe(r) {
   if (r.gtin) parts.push(`GTIN ${r.gtin}`);
   if (r.lot) parts.push(`Lot ${r.lot}`);
   if (r.expiry) parts.push(`유효기간 ${r.expiry}`);
+  if (r.itemCode) parts.push(`품목코드 ${r.itemCode}`);
   if (r.serial) parts.push(`S/N ${r.serial}`);
   return parts.length ? parts.join(' · ') : `코드 ${r.raw}`;
 }
