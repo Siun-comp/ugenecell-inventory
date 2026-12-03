@@ -34,7 +34,7 @@ function productTotals(products, stock) {
     const low = p.min_stock > 0 && p.total <= p.min_stock;
     return {
       분류: p.category, 세부분류: p.subcategory || '', 제품명: p.name, 회사: p.company, 'Cat#': p.cat_no, '규격/농도': p.spec, 단위: p.unit,
-      '총 재고': num(p.total), 최소재고: num(p.min_stock) || '', 상태: low ? '부족' : '', 'Lot·위치 수': mine.length,
+      '총 재고': num(p.total), 최소재고: num(p.min_stock) || '', '재고 상태': low ? '부족' : '', 'Lot·위치 수': mine.length,
       '가장 빠른 유효기간': fmtDate(earliest), 'GTIN': p.gtin || '',
       _tone: low ? 'red' : expiryTone(earliest) === 'red' ? 'orange' : null,
     };
@@ -66,7 +66,7 @@ export async function exportStock() {
     { name: '요약', title: '재고 현황 요약', kv: stockSummary(products, stock, alerts) },
     { name: '재고 상세', title: '재고 상세 (보관위치순 · 실사 점검표)', rows: stockDetail(stock), freezeCols: 4,
       center: ['관리상태', '소분', '단위', '남은 일수'], widths: { '실사 수량(기입)': 14, '확인 메모': 22 } },
-    { name: '제품별 합계', title: '제품별 재고 합계', rows: productTotals(products, stock), freezeCols: 2, center: ['분류', '상태', '단위'] },
+    { name: '제품별 합계', title: '제품별 재고 합계', rows: productTotals(products, stock), freezeCols: 2, center: ['분류', '재고 상태', '단위'] },
   ]);
 }
 
@@ -76,7 +76,7 @@ function productRows(products) {
     const low = p.min_stock > 0 && p.total <= p.min_stock;
     return {
       분류: p.category, 세부분류: p.subcategory || '', 제품명: p.name, 회사: p.company, 'Cat#': p.cat_no, '규격/농도': p.spec, 단위: p.unit,
-      '총 재고': num(p.total), 최소재고: num(p.min_stock) || '', 상태: !p.active ? '미사용' : low ? '부족' : '',
+      '총 재고': num(p.total), 최소재고: num(p.min_stock) || '', '재고 상태': !p.active ? '미사용' : low ? '부족' : '',
       CAS: p.cas_no, 유해성: p.hazard, GTIN: p.gtin || '', 설명: p.description, 비고: p.note,
       _tone: !p.active ? 'gray' : low ? 'red' : null,
     };
@@ -85,7 +85,7 @@ function productRows(products) {
 export async function exportProducts() {
   const products = await store.api.rpc('list_products');
   await exportXlsx(`제품목록_${today()}.xlsx`, [
-    { name: '제품', title: '제품 목록', rows: productRows(products), freezeCols: 2, center: ['분류', '상태', '단위'], note: '빨강 = 재고 부족, 회색 = 미사용' },
+    { name: '제품', title: '제품 목록', rows: productRows(products), freezeCols: 2, center: ['분류', '재고 상태', '단위'], note: '빨강 = 재고 부족, 회색 = 미사용' },
   ]);
 }
 
@@ -147,7 +147,7 @@ export async function exportBackup() {
   ]);
   await exportXlsx(`재고관리_백업_${today()}.xlsx`, [
     { name: '요약', title: '전체 백업 요약', kv: [...stockSummary(products, stock, alerts), ['', ''], ['기록 기간', `${from} ~ ${today()} (${tx.length}건)`], ['주문', `${orders.length}건`]] },
-    { name: '제품', title: '제품 목록', rows: productRows(products), freezeCols: 2, center: ['분류', '상태', '단위'] },
+    { name: '제품', title: '제품 목록', rows: productRows(products), freezeCols: 2, center: ['분류', '재고 상태', '단위'] },
     { name: '재고', title: '재고 상세 (보관위치순)', rows: stockDetail(stock), freezeCols: 3, center: ['분류', '관리상태', '소분', '단위', '남은 일수'] },
     { name: '기록', title: `입출고 기록 (${from} ~ ${today()})`, rows: txRows(tx), freezeCols: 3, center: ['유형', '단위', '사용자'] },
     { name: '주문', title: '주문 목록', rows: orderRows(orders), freezeCols: 2, center: ['번호', '상태', '긴급', '분류', '단위'] },

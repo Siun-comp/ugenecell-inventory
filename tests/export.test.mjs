@@ -53,7 +53,7 @@ test('현재 재고: 요약·위치순 상세(실사칸)·제품별 합계, 맑�
   const totals = wb.getWorksheet('제품별 합계');
   const th = totals.getRow(3).values;
   const mm = totals.getRows(4, totals.rowCount - 3).find((r) => r.getCell(th.indexOf('제품명')).value === '마스터믹스');
-  assert.equal(mm.getCell(th.indexOf('상태')).value, '부족');
+  assert.equal(mm.getCell(th.indexOf('재고 상태')).value, '부족');
 });
 
 test('제품 / 기록 / 주문 / 경고 / 전체 백업 내보내기', async () => {
@@ -123,4 +123,13 @@ test('엑셀 제목행 글자 대비(흰 글자 유지)와 필수 열 표시', a
       w.getRow(3).eachCell((c) => assert.equal(c.font?.color?.argb, 'FFFFFFFF', `${prefix} ${w.name} ${c.address}`));
     }
   }
+});
+
+test('제품 목록 내보내기 파일은 그대로 일괄등록에 올릴 수 있음 (열 이름이 잘못 인식되지 않음)', async () => {
+  const { headerKey } = await import('../js/pages/excel.js');
+  const wb = await open('제품목록_');
+  const head = wb.worksheets[0].getRow(3).values.slice(1);
+  const keys = head.map(headerKey).filter(Boolean);
+  assert.deepEqual(keys.sort(), ['cas_no', 'cat_no', 'category', 'company', 'description', 'gtin', 'hazard', 'min_stock', 'name', 'note', 'spec', 'subcategory', 'unit'].sort());
+  assert.ok(!keys.includes('status') && !keys.includes('qty'), '관리상태·수량으로 잘못 인식되는 열 없음');
 });
