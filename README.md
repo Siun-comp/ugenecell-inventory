@@ -103,6 +103,48 @@ python -m http.server 5500
 
 ---
 
+## 운영용으로 전환하기
+
+지금 사이트는 **시험용 Supabase 프로젝트**(`ugenecell-inventory-test`)에 연결되어 있습니다. 코드(사이트 주소)는 그대로 두고, `js/config.js`의 연결 대상만 운영용 프로젝트로 바꿉니다. 시험용 데이터는 넘어가지 않으며 운영은 깨끗한 상태에서 시작합니다.
+
+### A. 전환 전 (시험용 사이트에서)
+1. **시험 사용 의견 반영**이 끝났는지 확인합니다.
+2. (선택) **시험 중 입력한 제품 목록을 옮기려면**: 엑셀 → **제품 목록** 내보내기. 이 파일은 운영용에서 엑셀 일괄등록에 그대로 올릴 수 있습니다(수량 없이 제품·바코드만 등록).
+3. (선택, 권장) **실제 DB 동시성 테스트**: 시험용 프로젝트에서 PC로 실행합니다. Supabase → **Connect** → *Session pooler* 연결 문자열(비밀번호 포함)을 넣고 실행합니다.
+   ```powershell
+   $env:DATABASE_URL = "postgresql://postgres.xxxx:[DB비밀번호]@xxxx.pooler.supabase.com:5432/postgres"
+   npm run test:concurrency -- --yes
+   ```
+
+### B. 운영용 Supabase 프로젝트 만들기
+4. Supabase에서 **New project**: 이름 `ugenecell-inventory`, Region **Seoul**, DB 비밀번호는 생성 후 회사 비밀번호 관리 도구에 보관(채팅 등에 붙여넣지 않기).
+   - 무료 플랜은 7일 미접속 시 일시정지·자동 백업 없음. 운영이 중요하면 유료(Pro) 플랜을 검토하세요(가격은 Supabase 요금 페이지 확인).
+5. **SQL Editor**에서 최신 [`supabase/schema.sql`](supabase/schema.sql) 전체를 붙여넣고 **Run** → "Success" 확인.
+6. **Authentication** 설정
+   - Sign In / Providers → **Confirm email OFF**
+   - URL Configuration → **Site URL** = `https://siun-comp.github.io/ugenecell-inventory/`
+7. **Project Settings → API Keys**에서 **Project URL**과 **Publishable key**(또는 anon public key)를 복사합니다. *secret / service_role 키는 사용하지 않습니다.*
+
+### C. 사이트 연결 바꾸기
+8. `js/config.js`의 `SUPABASE_URL`, `SUPABASE_ANON_KEY`를 운영용 값으로 바꿔 GitHub에 올립니다(1~2분 후 반영).
+9. 확인: 사이트를 **Ctrl+F5**로 새로고침 → 로그인 화면이 뜨고, 이전 시험 계정으로는 로그인되지 않으면 운영용에 연결된 것입니다.
+
+### D. 운영 시작
+10. **관리자 지정**: 사이트에서 본인 가입 → 운영용 SQL Editor에서
+    ```sql
+    update public.profiles set role = 'admin', active = true where email = '본인이메일@회사.com';
+    ```
+11. **기본 설정**(관리 메뉴): 보관위치 트리 만들기 → 분류 확인(필요한 세부분류 추가) → 설정(유효기간 임박 기준일).
+12. **초기 데이터 입력**: 엑셀 → **양식 다운로드**(운영용에서 받아야 보관위치·분류 드롭다운이 맞음) → 작성 → 일괄등록(오류 행은 빼고 등록 후 고쳐서 다시 올리기). 바코드가 있는 물품은 제품 → **연속 스캔 등록**도 편합니다.
+13. **연구원 가입 안내** → 관리 → 사용자에서 승인(필요하면 관리자 1명 더 지정).
+14. **첫 실사**: 위치별로 실사를 한 번 해서 입력한 수량과 실물을 맞춥니다(이후 마지막 실사일이 표시됨).
+
+### E. 전환 후 운영 수칙
+- **백업**: 엑셀 → 전체 백업을 월 1회 이상 받아 보관.
+- **업데이트**: 앱 기능이 바뀌어 `schema.sql`이 변경되면 운영용 SQL Editor에서 다시 실행(데이터 유지). 변경이 없으면 사이트만 새로고침.
+- **시험용 프로젝트**: 지우지 말고 두면 새 기능을 운영 전에 시험할 때 쓸 수 있습니다(필요하면 시험용 사이트를 별도로 만들어 연결). 쓰지 않으면 일시정지되어도 무방합니다.
+- **비밀번호 분실**: Supabase → Authentication → Users → 해당 사용자 ⋯ → Send password recovery.
+
 ## 제조사 바코드 (GS1)
 
 - 시약 박스의 2D 바코드(DataMatrix) 또는 GS1-128 바코드에서 **(01) 제품코드 GTIN, (17) 유효기간, (10) Lot**을 읽습니다.
