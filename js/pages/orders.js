@@ -3,6 +3,7 @@ import { store, esc, $, $$, fmtQty, fmtDate, fmtDateTime, today, options, CATEGO
   modal, toast, debounce, downloadXlsx, refreshAlertBadge } from '../ui.js';
 import { icon } from '../icons.js';
 import { scanButton, attachScan } from '../scanner.js';
+import { attachProductPicker } from '../picker.js';
 
 const api = () => store.api;
 const isAdmin = () => store.me?.role === 'admin';
@@ -27,8 +28,7 @@ export async function openOrderRequest(preset = {}) {
         <label><input type="radio" name="kind" value="new" ${preset.newItem ? 'checked' : ''}> 목록에 없는 새 품목</label>
       </div>
       <div data-kind="existing">
-        <label>제품 *<input name="product" list="ord-prod" placeholder="제품명, 회사, Cat#로 검색" value="${product ? esc(label(product)) : ''}"></label>
-        <datalist id="ord-prod">${products.map((p) => `<option value="${esc(label(p))}">`).join('')}</datalist>
+        <label>제품 *<input name="product" placeholder="제품명·회사·Cat# 검색 (초성 가능)"></label>
         <div id="ord-info" class="summary small" ${product ? '' : 'hidden'}></div>
       </div>
       <div data-kind="new" hidden>
@@ -66,7 +66,10 @@ export async function openOrderRequest(preset = {}) {
         const k = f.kind.value;
         $$('[data-kind]', dlg).forEach((el) => { el.hidden = el.dataset.kind !== k; });
       };
-      f.product.addEventListener('input', () => { product = products.find((p) => label(p) === f.product.value) || null; showInfo(); });
+      const pk = attachProductPicker(f.product, { getProducts: () => products,
+        onSelect: (p) => { product = p; showInfo(); },
+        onCreate: (text) => { f.kind.value = 'new'; dlg.querySelector('input[name=kind][value=new]').checked = true; setKind(); f.item_name.value = text; f.company.focus(); } });
+      if (product) pk.set(product);
       $$('input[name=kind]', dlg).forEach((r) => r.addEventListener('change', setKind));
       setKind(); showInfo();
     },

@@ -366,3 +366,26 @@ label.radio:has(input:checked) { border-color: var(--brand); background: var(--b
 }
 .order-btns { display: inline-flex; gap: 2px; }
 .btn.icon { width: 28px; padding: 0; font-size: 14px; }
+
+/* 제품 검색 선택기 */
+.picker { position: relative; flex: 1; min-width: 0; }
+.picker > input { width: 100%; }
+.picker-list { position: absolute; z-index: 50; left: 0; right: 0; top: calc(100% + 4px); margin: 0; padding: 4px; list-style: none;
+  background: var(--card); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow-lg); max-height: 320px; overflow-y: auto; }
+.picker-list li { padding: 8px 10px; border-radius: 8px; cursor: pointer; font-weight: 400; line-height: 1.4; }
+.picker-list li.on, .picker-list li:hover { background: var(--brand-soft); }
+.picker-list .pk-name { font-weight: 600; }
+.picker-list .pk-create { color: var(--brand); font-weight: 600; border-top: 1px solid var(--line-2); margin-top: 2px; }
+.picker-list .pk-empty { cursor: default; }
+.picker-list .pk-empty:hover { background: none; }
+dialog.modal .picker-list { position: static; margin-top: 4px; max-height: 220px; box-shadow: none; }
+
+/* 입고: 새 제품 빠른 등록 */
+.quick-new { border: 1.5px solid var(--brand); border-radius: var(--radius); padding: 12px 14px 4px; margin: 0; background: var(--brand-softer); display: flex; flex-direction: column; gap: 12px; }
+.quick-new[hidden] { display: none; }
+.quick-new legend { font-weight: 700; color: var(--brand); padding: 0 6px; display: flex; gap: 10px; align-items: center; }
+.link-btn { border: 0; background: none; color: var(--muted); cursor: pointer; font: inherit; font-size: 12px; text-decoration: underline; padding: 0; }
+.check-inline { display: flex; align-items: center; gap: 6px; font-weight: 400; font-size: 12px; color: var(--muted); }
+.check-inline label { font-weight: 400; font-size: 12px; }
+.recent-list li { display: flex; gap: 10px; align-items: center; }
+label[hidden] { display: none; }

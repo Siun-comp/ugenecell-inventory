@@ -1,6 +1,109 @@
 // 엑셀 일괄등록 / 내보내기
-import { store, esc, $, fmtQty, fmtDate, CATEGORIES, STATUSES, loadXLSX, downloadXlsx, toast, refreshBootstrap, refreshAlertBadge, locationPath, confirmBox } from '../ui.js';
+import { store, esc, $, fmtQty, fmtDate, CATEGORIES, STATUSES, loadXLSX, downloadXlsx, toast, refreshBootstrap, refreshAlertBadge, locationPath, locationTree, confirmBox } from '../ui.js';
 import { txRow } from './history.js';
+
+// 양식 생성은 ExcelJS (틀 고정·드롭다운·서식 지원), 읽기는 SheetJS
+let excelJsPromise;
+function loadExcelJS() {
+  excelJsPromise ??= new Promise((resolve, reject) => {
+    const sc = document.createElement('script');
+    sc.src = 'https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js';
+    sc.onload = () => resolve(window.ExcelJS);
+    sc.onerror = () => reject(new Error('엑셀 라이브러리를 불러오지 못했습니다. 인터넷 연결을 확인하세요.'));
+    document.head.append(sc);
+  });
+  return excelJsPromise;
+}
+
+const BRAND = 'FF147FB3', BORDER = { style: 'thin', color: { argb: 'FFD5DDE5' } };
+const ROWS = 500; // 입력 가능 행 수 (드롭다운 적용 범위)
+
+function styleHeader(row, required = []) {
+  row.height = 26;
+  row.eachCell((c, i) => {
+    c.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: required.includes(i) ? 'FF0B5F87' : BRAND } };
+    c.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+    c.border = { top: BORDER, bottom: BORDER, left: BORDER, right: BORDER };
+  });
+}
+function simpleSheet(wb, name, columns, rows, { color } = {}) {
+  const ws = wb.addWorksheet(name, { views: [{ state: 'frozen', ySplit: 1 }], properties: color ? { tabColor: { argb: color } } : {} });
+  ws.columns = columns.map(([header, key, width]) => ({ header, key, width }));
+  styleHeader(ws.getRow(1));
+  rows.forEach((r) => ws.addRow(r));
+  if (rows.length) ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: columns.length } };
+  return ws;
+}
+
+async function downloadTemplate() {
+  const [ExcelJS, products] = await Promise.all([loadExcelJS(), store.api.rpc('list_products')]);
+  await refreshBootstrap();
+  const locs = locationTree().map((l) => l.path);
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'UGENECELL 재고관리';
+
+  // 1) 입고목록 (첫 시트 = 업로드 시 읽는 시트)
+  const WIDTH = { category: 10, name: 34, company: 18, cat_no: 16, unit: 8, qty: 8, lot_no: 14, expiry_date: 13, status: 11, location: 30,
+    spec: 14, cas_no: 12, hazard: 12, description: 24, min_stock: 10, note: 20, gtin: 17 };
+  const ws = wb.addWorksheet('입고목록', { views: [{ state: 'frozen', ySplit: 1, xSplit: 2 }], properties: { tabColor: { argb: BRAND } } });
+  ws.columns = COLUMNS.map(([label, key, req]) => ({ header: req ? label + '*' : label, key, width: WIDTH[key] || 12 }));
+  styleHeader(ws.getRow(1), COLUMNS.map(([, , req], i) => (req ? i + 1 : 0)));
+  ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: COLUMNS.length } };
+  const col = (key) => COLUMNS.findIndex(([, k]) => k === key) + 1;
+  const letter = (key) => ws.getColumn(col(key)).letter;
+  ws.getColumn(col('expiry_date')).numFmt = 'yyyy-mm-dd';
+  for (const k of ['gtin', 'cat_no', 'lot_no']) ws.getColumn(col(k)).numFmt = '@';
+  const validate = (key, v) => { for (let r = 2; r <= ROWS + 1; r++) ws.getCell(`${letter(key)}${r}`).dataValidation = v; };
+  validate('category', { type: 'list', allowBlank: true, formulae: [`"${CATEGORIES.join(',')}"`], showErrorMessage: true, errorTitle: '분류', error: `${CATEGORIES.join(' / ')} 중에서 고르세요.` });
+  validate('status', { type: 'list', allowBlank: true, formulae: [`"${STATUSES.join(',')}"`], showErrorMessage: true, errorTitle: '관리상태', error: `${STATUSES.join(' / ')} 중에서 고르세요.` });
+  if (locs.length) {
+    validate('location', { type: 'list', allowBlank: true, formulae: [`'보관위치'!$A$2:$A$${locs.length + 1}`], showErrorMessage: true,
+      errorStyle: 'warning', errorTitle: '보관위치', error: '목록에 없는 위치입니다. 계속하면 새 위치로 자동 생성됩니다. (형식: 상위 > 하위)' });
+  }
+  for (const key of ['qty', 'min_stock']) {
+    validate(key, { type: 'decimal', operator: 'greaterThanOrEqual', allowBlank: true, formulae: [0], showErrorMessage: true, errorTitle: '숫자', error: '0 이상의 숫자를 입력하세요.' });
+  }
+  ws.getCell(`${letter('location')}1`).note = '드롭다운에서 고르거나, "상위 > 하위" 형식으로 입력하면 새 위치가 생성됩니다.';
+  ws.getCell(`${letter('qty')}1`).note = '0이면 제품만 등록하고 입고하지 않습니다.';
+
+  // 2) 보관위치
+  simpleSheet(wb, '보관위치', [['보관위치 (현재 설정된 목록)', 'path', 44]], locs.map((path) => ({ path })), { color: 'FF01ACEE' });
+  // 3) 등록된 제품
+  simpleSheet(wb, '등록된 제품', [['분류', 'category', 9], ['제품명', 'name', 34], ['회사', 'company', 18], ['Cat#', 'cat_no', 16],
+    ['단위', 'unit', 8], ['규격/농도', 'spec', 14], ['GTIN', 'gtin', 17], ['현재 재고', 'total', 10]],
+    products.filter((p) => p.active).map((p) => ({ ...p, total: Math.round(Number(p.total) * 1000) / 1000 })), { color: 'FF01ACEE' });
+  // 4) 작성예시
+  const loc0 = locs[0] || '냉동고 -20℃ > 1칸', loc1 = locs[1] || '상온 선반';
+  const ex = simpleSheet(wb, '작성예시', COLUMNS.map(([label, key, req]) => [req ? label + '*' : label, key, WIDTH[key] || 12]), [
+    { category: '시약', name: 'TaqMan Fast Advanced Master Mix', company: 'Thermo Fisher', cat_no: '4444557', unit: '병', qty: 3, lot_no: 'A1234', expiry_date: new Date(2027, 2, 31), status: '미개봉', location: loc0, spec: '5 mL', min_stock: 2 },
+    { category: '소모품', name: 'Filter tip 200 µL', company: 'Axygen', cat_no: 'TF-200-R-S', unit: 'rack', qty: 10, status: '미개봉', location: loc1, spec: '96/rack', min_stock: 5 },
+    { category: '시료', name: '양성 대조 DNA', company: '자체', cat_no: 'PC-2026-01', unit: 'tube', qty: 12, status: '소분', location: loc0, spec: '100 µL', description: '환자정보 입력 금지', min_stock: 0 },
+  ], { color: 'FFB0BCC8' });
+  ex.getColumn(col('expiry_date')).numFmt = 'yyyy-mm-dd';
+  // 5) 작성방법
+  const guide = simpleSheet(wb, '작성방법', [['항목', 'k', 22], ['설명', 'v', 90]], [
+    ['사용법', '"입고목록" 시트에 바로 입력하세요. 제목행은 고정되어 있고, 분류·관리상태·보관위치는 셀을 누르면 드롭다운이 나옵니다.'],
+    ['분류*', CATEGORIES.join(' / ')],
+    ['제품명*, 회사*, Cat#*', '회사+Cat# 조합으로 같은 제품을 구분합니다. 이미 있는 제품은 "등록된 제품" 시트에서 복사하면 중복 등록을 막을 수 있습니다. 시료는 회사=출처(예: 자체), Cat#=내부코드'],
+    ['단위*', '병, kit, box, rack, tube 등. 최소재고의 기준 단위'],
+    ['수량*', '입고 수량. 0이면 제품만 등록'],
+    ['유효기간', 'YYYY-MM-DD (YYYY-MM 이면 그 달 말일로 처리)'],
+    ['관리상태', STATUSES.join(' / ') + ' (비우면 미개봉)'],
+    ['보관위치', '드롭다운에서 선택. 새 위치는 "상위 > 하위" 형식으로 입력하면 자동 생성'],
+    ['최소재고', '총 재고가 이 값 이하이면 경고. 0이면 사용 안 함'],
+    ['GTIN', '제조사 바코드 제품코드(선택). 입고 화면에서 스캔으로 연결해도 됩니다'],
+    ['주의', '시료에 환자 이름, 등록번호 등 개인정보를 절대 입력하지 마세요'],
+  ].map(([k, v]) => ({ k, v })));
+  guide.getColumn(2).alignment = { wrapText: true, vertical: 'top' };
+  guide.getColumn(1).font = { bold: true };
+
+  const buf = await wb.xlsx.writeBuffer();
+  const url = URL.createObjectURL(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+  const link = Object.assign(document.createElement('a'), { href: url, download: '재고_일괄등록_양식.xlsx' });
+  document.body.append(link); link.click(); link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
 
 // 엑셀 열 이름 ↔ 내부 필드
 const COLUMNS = [
@@ -21,10 +124,13 @@ function headerKey(h) {
 
 function toDate(v) {
   if (v === null || v === undefined || v === '') return '';
-  if (v instanceof Date) {
-    const p = (n) => String(n).padStart(2, '0');
-    return `${v.getFullYear()}-${p(v.getMonth() + 1)}-${p(v.getDate())}`;
+  const p = (n) => String(n).padStart(2, '0');
+  if (typeof v === 'number' && v > 20000 && v < 80000) {
+    // 엑셀 날짜 일련번호 → 날짜 (시간대 영향 없이 UTC 기준, 반올림으로 시차 보정)
+    const d = new Date(Date.UTC(1899, 11, 30) + Math.round(v) * 86400000);
+    return `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())}`;
   }
+  if (v instanceof Date) return `${v.getFullYear()}-${p(v.getMonth() + 1)}-${p(v.getDate())}`;
   const s = String(v).trim().replace(/[./]/g, '-');
   const m = s.match(/^(\d{4})-(\d{1,2})(?:-(\d{1,2}))?$/);
   if (!m || +m[2] < 1 || +m[2] > 12) return 'INVALID:' + v;
@@ -73,42 +179,16 @@ export async function render(root) {
       </section>
     </div>`;
 
-  $('#x-template').addEventListener('click', async () => {
-    const XLSX = await loadXLSX();
-    const header = COLUMNS.map(([l, , req]) => (req ? l + '*' : l));
-    const ex = [
-      ['시약', 'TaqMan Fast Advanced Master Mix', 'Thermo Fisher', '4444557', '병', 3, 'A1234', '2027-03-31', '미개봉', '냉동고 -20℃ > 1칸', '5 mL', '', '', '', 2, ''],
-      ['소모품', 'Filter tip 200 µL', 'Axygen', 'TF-200-R-S', 'rack', 10, '', '', '미개봉', '상온 선반', '96/rack', '', '', '', 5, ''],
-      ['시료', '양성 대조 DNA', '자체', 'PC-2026-01', 'tube', 12, '', '', '소분', '초저온 -80℃ > 박스 1', '100 µL', '', '', '환자정보 입력 금지', 0, ''],
-    ];
-    const ws = XLSX.utils.aoa_to_sheet([header, ...ex]);
-    ws['!cols'] = header.map((h) => ({ wch: Math.max(10, h.length * 2 + 4) }));
-    const guide = XLSX.utils.aoa_to_sheet([
-      ['항목', '설명'],
-      ['분류*', CATEGORIES.join(' / ')],
-      ['제품명*, 회사*, Cat#*', '회사+Cat# 조합으로 같은 제품을 구분합니다. 시료는 회사=출처(예: 자체), Cat#=내부코드'],
-      ['단위*', '병, kit, box, rack, tube 등. 최소재고의 기준 단위'],
-      ['수량*', '입고 수량. 0이면 제품만 등록'],
-      ['유효기간', 'YYYY-MM-DD (YYYY-MM 이면 그 달 말일로 처리)'],
-      ['관리상태', STATUSES.join(' / ') + ' (비우면 미개봉)'],
-      ['보관위치', '상위 > 하위 형식. 예: 냉동고 -20℃ > 1칸. 없으면 자동 생성'],
-      ['최소재고', '총 재고가 이 값 이하이면 경고. 0이면 사용 안 함'],
-      ['GTIN', '제조사 바코드 제품코드(선택). 입고 화면에서 스캔으로 연결해도 됩니다'],
-      ['주의', '시료에 환자 이름, 등록번호 등 개인정보를 절대 입력하지 마세요'],
-      ['예시 행', '양식의 예시 3행은 지우고 사용하세요'],
-    ]);
-    guide['!cols'] = [{ wch: 22 }, { wch: 80 }];
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, '입고목록');
-    XLSX.utils.book_append_sheet(wb, guide, '작성방법');
-    XLSX.writeFile(wb, '재고_일괄등록_양식.xlsx');
+  $('#x-template').addEventListener('click', async (e) => {
+    e.target.disabled = true;
+    try { await downloadTemplate(); } catch (err) { toast(err.message, 'error'); } finally { e.target.disabled = false; }
   });
 
   const handleFile = async (file) => {
     if (!file) return;
     try {
       const XLSX = await loadXLSX();
-      const wb = XLSX.read(await file.arrayBuffer(), { cellDates: true });
+      const wb = XLSX.read(await file.arrayBuffer(), { cellDates: false });
       const ws = wb.Sheets[wb.SheetNames[0]];
       const aoa = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: true });
       const hi = aoa.findIndex((row) => row.filter((c) => headerKey(c)).length >= 3);
@@ -118,7 +198,7 @@ export async function render(root) {
         .filter((row) => row.some((c) => String(c).trim() !== ''))
         .map((row) => {
           const r = Object.fromEntries(COLUMNS.map(([, k]) => [k, '']));
-          keys.forEach((k, i) => { if (k) r[k] = row[i] instanceof Date ? row[i] : String(row[i] ?? '').trim(); });
+          keys.forEach((k, i) => { if (k) r[k] = k === 'expiry_date' && typeof row[i] === 'number' ? row[i] : String(row[i] ?? '').trim(); });
           r.expiry_date = toDate(r.expiry_date);
           if (r.qty === '') r.qty = '0';
           return r;

@@ -1,6 +1,7 @@
 // 재고 작업 대화상자 (출고/이동/소분/상태변경/실사/폐기) 및 제품 등록/수정
 import { store, esc, fmtQty, modal, toast, locationOptions, locationPath, options, CATEGORIES, STATUSES, statusBadge, fmtDate, daysUntil, debounce } from './ui.js';
 import { icon } from './icons.js';
+import { attachProductPicker } from './picker.js';
 
 const api = () => store.api;
 
@@ -82,6 +83,7 @@ export const ACTIONS = {
     body: rowSummary(r) + qtyField(r, '폐기 수량', r.qty) + `<label>사유<input name="note" maxlength="200" placeholder="유효기간 만료, 오염 등"></label>`,
     onSubmit: (f, d) => api().rpc('consume', { p_lot: r.lot_id, p_location: r.location_id, p_qty: Number(d.qty), p_note: d.note, p_type: '폐기' }),
   }) },
+  again: { label: '다시 입고', run: (r) => { location.hash = `#/receive?product=${r.product_id}&loc=${r.location_id}`; return Promise.resolve(undefined); } },
   editLot: { label: 'Lot 정보 수정', run: (r) => modal({
     title: 'Lot 정보 수정', submitLabel: '저장',
     body: rowSummary(r) + `
@@ -121,8 +123,7 @@ export async function openFefoIssue(preset = {}) {
     body: `
       <p class="hint">제품과 수량만 입력하면 <b>유효기간이 빠른 재고부터</b> 자동으로 차감합니다. 같은 유효기간이면 이미 개봉한 것을 먼저 씁니다.
         유효기간이 지난 재고와 '보류'·'폐기대기' 상태는 제외됩니다.</p>
-      <label>제품 *<input name="product" list="fefo-prod" required placeholder="제품명, 회사, Cat#로 검색" value="${product ? esc(label(product)) : ''}"></label>
-      <datalist id="fefo-prod">${products.map((p) => `<option value="${esc(label(p))}">`).join('')}</datalist>
+      <label>제품 *<input name="product" placeholder="제품명·회사·Cat# 검색 (초성 가능)"></label>
       <div class="grid2">
         <label>단위<select name="unit"></select></label>
         <label>수량 *<input name="qty" type="number" step="any" min="0" required inputmode="decimal"></label>
@@ -152,7 +153,9 @@ export async function openFefoIssue(preset = {}) {
             ${Number(plan.shortage) > 0 ? `<p class="form-error">사용 가능한 재고가 ${fmtQty(plan.shortage)} ${esc(plan.unit)} 부족합니다.</p>` : ''}`;
         } catch (e) { box.innerHTML = `<p class="form-error">${esc(e.message)}</p>`; }
       }, 250);
-      f.product.addEventListener('input', () => { product = products.find((p) => label(p) === f.product.value) || null; fillUnits(); refresh(); });
+      const pk = attachProductPicker(f.product, { getProducts: () => products, emptyText: '재고가 있는 제품 중 일치하는 것이 없습니다.',
+        onSelect: (p) => { product = p; fillUnits(); refresh(); if (p) f.qty.focus(); } });
+      if (product) pk.set(product);
       f.unit.addEventListener('change', refresh);
       f.qty.addEventListener('input', refresh);
       f.location.addEventListener('change', refresh);

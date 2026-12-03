@@ -75,7 +75,7 @@ export async function showProduct(p) {
         ${p.description ? `<div class="muted">${esc(p.description)}</div>` : ''}
         ${p.note ? `<div class="muted">비고: ${esc(p.note)}</div>` : ''}
       </div>
-      <div class="row-between"><h4>Lot · 위치별 재고</h4><div class="row"><button type="button" class="btn sm" id="pd-order">주문 요청</button><button type="button" class="btn sm" id="pd-fefo">FEFO 출고</button><button type="button" class="btn sm" id="pd-edit">제품 정보 수정</button></div></div>
+      <div class="row-between"><h4>Lot · 위치별 재고</h4><div class="row"><button type="button" class="btn sm" id="pd-again">다시 입고</button><button type="button" class="btn sm" id="pd-order">주문 요청</button><button type="button" class="btn sm" id="pd-fefo">FEFO 출고</button><button type="button" class="btn sm" id="pd-edit">제품 정보 수정</button></div></div>
       <div class="table-wrap"><table class="table compact" id="pd-stock">
         <thead><tr><th>Lot</th><th>유효기간</th><th>상태</th><th>위치</th><th class="num">수량</th><th></th></tr></thead>
         <tbody>${mine.length ? mine.map((s, i) => `<tr data-i="${i}">
@@ -90,6 +90,7 @@ export async function showProduct(p) {
         ${t.note ? `<span class="muted">· ${esc(t.note)}</span>` : ''}<br><span class="muted">${fmtDateTime(t.created_at)} · ${esc(t.user_name)}</span></li>`).join('')
         : '<li class="muted">기록 없음</li>'}</ul>`,
     onOpen: (dlg) => {
+      dlg.querySelector('#pd-again').addEventListener('click', () => { dlg.close(); location.hash = `#/receive?product=${p.id}`; });
       dlg.querySelector('#pd-order').addEventListener('click', async () => { if (await openOrderRequest({ product_id: p.id })) dlg.close(); });
       dlg.querySelector('#pd-fefo').addEventListener('click', async () => {
         if (await openFefoIssue({ product_id: p.id })) { changed = true; dlg.close(); }
