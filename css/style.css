@@ -491,3 +491,5 @@ label[hidden] { display: none; }
 .me-pw { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
 .temp-pw { display: flex; align-items: center; gap: 10px; margin: 12px 0; padding: 14px 16px; background: var(--brand-softer); border: 1px dashed var(--brand); border-radius: 10px; }
 .temp-pw code { font-size: 24px; font-weight: 700; letter-spacing: .12em; font-family: Consolas, 'Courier New', monospace; flex: 1; user-select: all; }
+
+.acked-note { margin: 10px 0 0; padding: 8px 10px; border-radius: 8px; background: var(--orange-soft); color: var(--orange); display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }

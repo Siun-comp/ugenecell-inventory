@@ -536,3 +536,60 @@ test('비밀번호: 관리자 임시 발급 → 변경 전까지 잠금 → 본�
     await rejects(t.db.query(`select public._password_ok($1::uuid, 'x')`, [t.users.admin]), /permission denied/);
   } finally { await t.db.exec('reset role'); }
 });
+
+test('권한: 앱이 쓰는 함수만 허용(기본 차단), 내부 함수·승인 대기 계정 차단', async () => {
+  const fs = await import('node:fs');
+  const t = await setupDb();
+  const path = await import('node:path');
+  const jsDir = new URL('../js/', import.meta.url);
+  const files = fs.readdirSync(jsDir, { recursive: true }).filter((f) => String(f).endsWith('.js'));
+  const used = new Set(files.flatMap((f) => [...fs.readFileSync(path.join(jsDir.pathname.replace(/^\/([A-Za-z]:)/, '$1'), String(f)), 'utf8')
+    .matchAll(/rpc\('([a-z_]+)'/g)].map((m) => m[1])));
+  assert.ok(used.size > 30, '앱 코드에서 RPC 이름을 읽음');
+  const rows = (await t.db.query(`select p.proname as name, has_function_privilege('authenticated', p.oid, 'execute') as auth,
+      has_function_privilege('anon', p.oid, 'execute') as anon from pg_proc p where p.pronamespace = 'public'::regnamespace`)).rows;
+  const allowed = new Set(rows.filter((r) => r.auth).map((r) => r.name));
+  for (const n of used) assert.ok(allowed.has(n), `앱이 호출하는 ${n} 이(가) 허용되어 있어야 함`);
+  for (const r of rows.filter((x) => x.auth)) {
+    assert.ok(!r.name.startsWith('_') && !['location_path', 'handle_new_user'].includes(r.name), `내부 함수 ${r.name} 이(가) 열려 있음`);
+  }
+  assert.deepEqual(rows.filter((r) => r.anon).map((r) => r.name), ['keepalive']);
+
+  // 승인 대기 계정: 내부 함수 직접 호출 불가, 업무 함수는 승인 대기 오류, bootstrap 은 내 정보만
+  const fz = await t.loc('냉동고');
+  t.as('pending');
+  assert.equal((await t.rpc('bootstrap')).locations, undefined);
+  await rejects(t.rpc('list_stock'), /승인 대기/);
+  await t.db.query(`select set_config('request.jwt.claim.sub', $1, false)`, [t.users.pending]);
+  await t.db.exec('set role authenticated');
+  try {
+    await rejects(t.db.query(`select public.location_path(${fz})`), /permission denied/);
+    await rejects(t.db.query(`select public._product_total(1)`), /permission denied/);
+    await rejects(t.db.query(`select public._loc_descendants(${fz})`), /permission denied/);
+  } finally { await t.db.exec('reset role'); }
+});
+
+test('재고: 총 재고 / 사용 가능(만료·보류·폐기대기 제외) / 입고 예정, 부족 경고는 사용 가능 기준', async () => {
+  const t = await setupDb();
+  const fz = await t.loc('냉동고');
+  const p = await t.product({ name: '폴리머레이스', company: 'N', cat_no: 'POL', unit: 'vial', min_stock: 5 });
+  await t.rpc('receive', { p: { product_id: p, lot_no: 'OK', expiry_date: isoDate(100), qty: 3, location_id: fz } });
+  await t.rpc('receive', { p: { product_id: p, lot_no: 'EXP', expiry_date: isoDate(-1), qty: 4, location_id: fz } });
+  await t.rpc('receive', { p: { product_id: p, lot_no: 'HOLD', expiry_date: isoDate(100), qty: 3, location_id: fz } });
+  const holdLot = (await t.rpc('list_stock')).find((s) => s.lot_no === 'HOLD').lot_id;
+  await t.rpc('change_status', { p_lot: holdLot, p_location: fz, p_qty: 3, p_status: '보류' });
+  let prod = (await t.rpc('list_products')).find((x) => x.id === p);
+  assert.deepEqual([Number(prod.total), Number(prod.available), Number(prod.incoming)], [10, 3, 0]);
+  let low = (await t.rpc('get_alerts')).find((a) => a.kind === 'low' && a.product_id === p);
+  assert.ok(low, '총 10 이지만 사용 가능 3 ≤ 최소 5 → 부족 경고');
+  assert.deepEqual([Number(low.total), Number(low.available)], [10, 3]);
+  // 주문중 → 입고 예정
+  const oid = Number(await t.rpc('create_order', { p: { product_id: p, qty: 6 } }));
+  await t.rpc('place_orders', { p: { items: [{ id: oid }] } });
+  prod = (await t.rpc('list_products')).find((x) => x.id === p);
+  assert.equal(Number(prod.incoming), 6);
+  // 사용 가능 재고가 최소를 넘으면 경고 사라짐
+  await t.rpc('receive', { p: { product_id: p, lot_no: 'NEW', expiry_date: isoDate(200), qty: 5, location_id: fz } });
+  low = (await t.rpc('get_alerts')).find((a) => a.kind === 'low' && a.product_id === p);
+  assert.equal(low, undefined);
+});

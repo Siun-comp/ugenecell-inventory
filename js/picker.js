@@ -59,7 +59,7 @@ export function attachProductPicker(input, { getProducts, onSelect, onCreate, sh
     active = items.length ? 0 : (create ? items.length : -1);
     list.innerHTML = items.map((p, i) => `<li data-i="${i}" class="${i === active ? 'on' : ''}">
         <div class="pk-name">${esc(p.name)}${p.spec ? ` <span class="muted small">${esc(p.spec)}</span>` : ''}</div>
-        <div class="muted small">${esc(p.subcategory || p.category || '')} · ${esc(p.company)} · ${esc(p.cat_no)}${showStock ? ` · 재고 <b>${fmtQty(p.total)}</b> ${esc(p.unit)}` : ''}</div></li>`).join('')
+        <div class="muted small">${esc(p.subcategory || p.category || '')} · ${esc(p.company)} · ${esc(p.cat_no)}${showStock ? ` · 재고 <b>${fmtQty(p.available ?? p.total)}</b> ${esc(p.unit)}` : ''}</div></li>`).join('')
       + (create ? `<li data-create class="pk-create ${active === items.length ? 'on' : ''}">＋ "<b>${esc(q)}</b>" 새 제품으로 등록</li>` : '')
       + (!items.length && !create ? `<li class="pk-empty muted">${esc(emptyText)}</li>` : '');
     list.hidden = false;

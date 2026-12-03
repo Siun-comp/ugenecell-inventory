@@ -315,6 +315,23 @@ language sql stable security definer set search_path = public as $$
   where l.product_id = p_product;
 $$;
 
+-- 사용 가능 재고: 만료·보류·폐기대기 제외 (FEFO 출고 대상과 같은 기준). 재고 부족 경고는 이 값으로 판단
+create or replace function public._product_available(p_product bigint) returns numeric
+language sql stable security definer set search_path = public as $$
+  select coalesce(sum(s.qty / l.factor), 0)
+  from public.stock s join public.lots l on l.id = s.lot_id
+  where l.product_id = p_product and l.status not in ('보류','폐기대기')
+    and (l.expiry_date is null or l.expiry_date >= current_date);
+$$;
+
+-- 입고 예정: 주문중인 주문의 남은 수량 (제품 기본 단위로 주문한 것만)
+create or replace function public._product_incoming(p_product bigint) returns numeric
+language sql stable security definer set search_path = public as $$
+  select coalesce(sum(greatest(o.qty - o.received_qty, 0)), 0)
+  from public.orders o join public.products p on p.id = o.product_id
+  where o.product_id = p_product and o.status = '주문중' and o.unit = p.unit;
+$$;
+
 create or replace function public._add_stock(p_lot bigint, p_loc bigint, p_delta numeric) returns numeric
 language plpgsql security definer set search_path = public as $$
 -- 동시성: 재고단위(lot) 행을 먼저 잠가 같은 Lot에 대한 작업을 한 줄로 세우고,
@@ -343,7 +360,7 @@ end $$;
 create or replace function public._refresh_acks(p_product bigint) returns void
 language plpgsql security definer set search_path = public as $$
 begin
-  if public._product_total(p_product) > (select min_stock from public.products where id = p_product) then
+  if public._product_available(p_product) > (select min_stock from public.products where id = p_product) then
     delete from public.alert_acks where alert_key = 'low:' || p_product;
   end if;
 end $$;
@@ -479,6 +496,8 @@ begin
   return coalesce((
     select jsonb_agg(to_jsonb(p) || jsonb_build_object(
              'total', public._product_total(p.id),
+             'available', public._product_available(p.id),
+             'incoming', public._product_incoming(p.id),
              'lot_count', (select count(distinct s.lot_id) from public.stock s join public.lots l on l.id = s.lot_id where l.product_id = p.id))
            order by p.category, p.name)
     from public.products p), '[]');
@@ -526,7 +545,7 @@ begin
         and (p_to is null or t.created_at < p_to + 1)
         and (p_product is null or t.product_id = p_product)
       order by t.created_at desc, t.id desc
-      limit greatest(1, least(coalesce(p_limit, 500), 20000))
+      limit greatest(1, least(coalesce(p_limit, 500), 1000000))
     ) x), '[]');
 end $$;
 
@@ -547,11 +566,12 @@ begin
       -- 재고 부족
       select jsonb_build_object('key', 'low:' || p.id, 'kind', 'low', 'sort', 3,
                'product_id', p.id, 'name', p.name, 'company', p.company, 'cat_no', p.cat_no,
-               'unit', p.unit, 'total', public._product_total(p.id), 'min_stock', p.min_stock,
+               'unit', p.unit, 'total', public._product_total(p.id), 'available', public._product_available(p.id),
+               'incoming', public._product_incoming(p.id), 'min_stock', p.min_stock,
                'open_order', (select jsonb_build_object('id', o.id, 'status', o.status, 'qty', o.qty, 'received_qty', o.received_qty)
                               from public.orders o where o.product_id = p.id and o.status in ('요청','주문중') order by o.id desc limit 1)) as a
       from public.products p
-      where p.active and p.min_stock > 0 and public._product_total(p.id) <= p.min_stock
+      where p.active and p.min_stock > 0 and public._product_available(p.id) <= p.min_stock
       union all
       -- 유효기간 만료 / 임박 (재고가 남아있는 것만)
       select jsonb_build_object(
@@ -1500,7 +1520,24 @@ begin
   return coalesce((select jsonb_agg(jsonb_build_object('id', s.id, 'created_at', s.created_at, 'location_id', s.location_id,
       'location', public.location_path(s.location_id), 'checked', s.checked, 'diffs', s.diffs, 'found', s.found, 'note', s.note,
       'user_name', (select name from public.profiles where id = s.user_id)) order by s.id desc)
-    from (select * from public.stocktakes order by id desc limit greatest(1, least(coalesce(p_limit, 100), 1000))) s), '[]');
+    from (select * from public.stocktakes order by id desc limit greatest(1, least(coalesce(p_limit, 100), 100000))) s), '[]');
+end $$;
+
+-- 실사 항목 전체 (엑셀용, 한 번에)
+create or replace function public.list_stocktake_items(p_from date default null) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+begin
+  perform public._me();
+  return coalesce((select jsonb_agg(jsonb_build_object(
+      'stocktake_id', s.id, 'created_at', s.created_at, 'st_location', public.location_path(s.location_id),
+      'user_name', (select name from public.profiles where id = s.user_id),
+      'lot_id', i.lot_id, 'location', public.location_path(i.location_id),
+      'expected', i.expected, 'counted', i.counted, 'delta', i.delta, 'result', i.result, 'reason', i.reason, 'note', i.note,
+      'lot_no', l.lot_no, 'unit', l.unit, 'product', pr.name, 'company', pr.company, 'cat_no', pr.cat_no)
+    order by s.id desc, (i.delta = 0), i.id)
+    from public.stocktakes s join public.stocktake_items i on i.stocktake_id = s.id
+      left join public.lots l on l.id = i.lot_id left join public.products pr on pr.id = l.product_id
+    where p_from is null or s.created_at >= p_from), '[]');
 end $$;
 
 create or replace function public.get_stocktake(p_id bigint) returns jsonb
@@ -1637,7 +1674,7 @@ begin
       where (p_entity is null or a.entity = p_entity) and (p_entity_id is null or a.entity_id = p_entity_id)
         and (p_from is null or a.created_at >= p_from) and (p_to is null or a.created_at < p_to + 1)
       order by a.id desc
-      limit greatest(1, least(coalesce(p_limit, 500), 20000))
+      limit greatest(1, least(coalesce(p_limit, 500), 1000000))
     ) q), '[]');
 end $$;
 
@@ -1652,25 +1689,32 @@ begin
   return jsonb_build_object('ok', true, 'at', now());
 end $$;
 
--- ---------- 실행 권한: 로그인 사용자만 ------------------------------
-
-revoke execute on all functions in schema public from public, anon;
-grant execute on all functions in schema public to authenticated;
--- 내부 헬퍼는 직접 호출 금지
-revoke execute on function public._add_stock(bigint,bigint,numeric) from authenticated;
-revoke execute on function public._find_or_create_lot(bigint,text,date,text,text,numeric,bigint,text,date,uuid) from authenticated;
-revoke execute on function public._location_by_path(text) from authenticated;
-revoke execute on function public._refresh_acks(bigint) from authenticated;
-revoke execute on function public.handle_new_user() from authenticated;
-revoke execute on function public._fefo_candidates(bigint,text,bigint) from authenticated;
-revoke execute on function public._tx_immutable() from authenticated;
-revoke execute on function public._order_event(bigint,text,text) from authenticated;
-revoke execute on function public._audit(text,text,text,text,text) from authenticated;
-revoke execute on function public._categories_json() from authenticated;
-revoke execute on function public._is_demo_auth() from authenticated;
-revoke execute on function public._password_store(uuid,text) from authenticated;
-revoke execute on function public._password_ok(uuid,text) from authenticated;
-revoke execute on function public._end_sessions(uuid) from authenticated;
-revoke execute on function public._check_new_password(text) from authenticated;
--- 자동 유지 함수만 비로그인(anon) 호출 허용
+-- ---------- 실행 권한: 기본 차단 + 허용 목록 --------------------------
+-- 모든 함수를 먼저 막고, 앱이 호출하는 함수만 이름으로 허용한다.
+-- (새 RPC 를 만들면 아래 목록에 추가. 내부 헬퍼(_로 시작 등)는 절대 넣지 않음)
+-- 허용된 함수는 각자 안에서 "로그인·승인 여부(_me)" 또는 관리자 여부를 검사한다.
+revoke execute on all functions in schema public from public, anon, authenticated;
+do $$
+declare f regprocedure;
+  api text[] := array[
+    -- 공통
+    'bootstrap','update_my_name','change_my_password','list_categories','list_people','list_purposes',
+    -- 재고·제품
+    'list_products','list_stock','save_product','link_gtin','receive','consume','move_stock','aliquot','change_status',
+    'adjust_stock','fefo_plan','issue_fefo','update_lot','search_lots','lot_trace','import_rows',
+    -- 기록·경고·실사
+    'list_transactions','list_audit','get_alerts','ack_alert','unack_alert','ledger_check',
+    'submit_stocktake','list_stocktakes','get_stocktake','list_stocktake_items',
+    -- 주문
+    'create_order','place_orders','order_action','receive_order','list_orders','get_order',
+    -- 관리자 (함수 안에서 관리자 검사)
+    'save_location','delete_location','save_category','save_subcategory','delete_category','delete_subcategory',
+    'list_users','update_user','reset_user_password','set_setting'];
+begin
+  for f in select p.oid::regprocedure from pg_proc p
+           where p.pronamespace = 'public'::regnamespace and p.proname = any(api) loop
+    execute format('grant execute on function %s to authenticated', f);
+  end loop;
+end $$;
+-- 자동 유지 함수만 비로그인(anon) 호출 허용 (데이터 반환 없음)
 grant execute on function public.keepalive() to anon, authenticated;

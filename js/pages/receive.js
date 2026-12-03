@@ -1,5 +1,5 @@
 // 입고: 제품 검색(초성) · 새 제품 빠른 등록 · 바코드 · 다시 입고
-import { store, esc, $, fmtQty, fmtDateTime, today, options, STATUSES, categorySelects, bindCategorySelects, catTag, locationOptions, toast, refreshAlertBadge } from '../ui.js';
+import { store, stockText, esc, $, fmtQty, fmtDateTime, today, options, STATUSES, categorySelects, bindCategorySelects, catTag, locationOptions, toast, refreshAlertBadge } from '../ui.js';
 import { scanButton, attachScan } from '../scanner.js';
 import { attachProductPicker } from '../picker.js';
 import { suggestFromBarcode, sourceNote } from '../lookup.js';
@@ -87,7 +87,7 @@ export async function render(root) {
     if (p) {
       info.innerHTML = `<b>${esc(p.name)}</b> ${catTag(p.category, p.subcategory)}<br>
         <span class="muted">${esc(p.company)} · ${esc(p.cat_no)}${p.spec ? ' · ' + esc(p.spec) : ''}</span><br>
-        현재 총 재고 <b>${fmtQty(p.total)} ${esc(p.unit)}</b>${p.min_stock > 0 ? ` (최소 ${fmtQty(p.min_stock)})` : ''}`;
+        현재 사용 가능 ${stockText(p)}${p.min_stock > 0 ? ` (최소 ${fmtQty(p.min_stock)})` : ''}`;
     }
   };
 

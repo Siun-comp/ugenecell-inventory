@@ -1,5 +1,5 @@
 // 주문 요청 / 발주 관리
-import { store, esc, $, $$, fmtQty, fmtDate, fmtDateTime, today, options, categoryNames, STATUSES, locationOptions,
+import { store, availableOf, stockText, esc, $, $$, fmtQty, fmtDate, fmtDateTime, today, options, categoryNames, STATUSES, locationOptions,
   modal, toast, debounce, downloadXlsx, refreshAlertBadge } from '../ui.js';
 import { icon } from '../icons.js';
 import { scanButton, attachScan } from '../scanner.js';
@@ -20,7 +20,7 @@ export async function openOrderRequest(preset = {}) {
   const products = (await api().rpc('list_products')).filter((p) => p.active);
   const label = (p) => `${p.name} | ${p.company} | ${p.cat_no}`;
   let product = products.find((p) => p.id === preset.product_id) || null;
-  const suggested = preset.qty ?? (product && product.min_stock > 0 ? Math.max(1, Math.ceil(product.min_stock * 2 - product.total)) : '');
+  const suggested = preset.qty ?? (product && product.min_stock > 0 ? Math.max(1, Math.ceil(product.min_stock * 2 - availableOf(product) - Number(product.incoming || 0))) : '');
   const id = await modal({
     title: '주문 요청', submitLabel: '요청하기', wide: true,
     body: `
@@ -59,7 +59,7 @@ export async function openOrderRequest(preset = {}) {
       const showInfo = () => {
         info.hidden = !product;
         if (product) {
-          info.innerHTML = `현재 총 재고 <b>${fmtQty(product.total)} ${esc(product.unit)}</b>${product.min_stock > 0 ? ` · 최소재고 ${fmtQty(product.min_stock)}` : ''}${product.spec ? ` · ${esc(product.spec)}` : ''}`;
+          info.innerHTML = `현재 사용 가능 ${stockText(product)}${product.min_stock > 0 ? ` · 최소재고 ${fmtQty(product.min_stock)}` : ''}${product.spec ? ` · ${esc(product.spec)}` : ''}`;
           dlg.querySelector('#ord-unit').textContent = `(${product.unit})`;
         }
       };

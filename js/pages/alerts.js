@@ -9,7 +9,7 @@ const state = { unackedOnly: true };
 const KINDS = {
   expired: { title: '유효기간 만료', cls: 'red', desc: '재고가 남아있는데 유효기간이 지난 항목' },
   expiring: { title: '유효기간 임박', cls: 'orange', desc: () => `${warnDays()}일 이내 만료 예정` },
-  low: { title: '재고 부족', cls: 'red', desc: '총 재고가 최소재고 이하인 제품' },
+  low: { title: '재고 부족', cls: 'red', desc: '사용 가능 재고(만료·보류·폐기대기 제외)가 최소재고 이하인 제품' },
 };
 
 export async function render(root) {
@@ -20,7 +20,8 @@ export async function render(root) {
         <label class="check"><input type="checkbox" id="a-unacked" ${state.unackedOnly ? 'checked' : ''}> 미확인만 보기</label>
         <button class="btn" id="a-xlsx">엑셀 내보내기</button>
       </div>
-      <p class="hint">누가 언제 확인했는지 기록됩니다. 재고 부족은 다시 입고되어 해소되면 확인 기록이 지워지고, 다음에 부족해지면 새 경고로 뜹니다.
+      <p class="hint"><b>확인</b>은 "봤다"는 표시일 뿐 해결이 아닙니다. 경고는 원인이 없어져야(만료 재고 폐기·상태 변경, 재입고 등) 사라지며, 그 전까지는 <b>확인 후 미해결</b>로 남습니다.
+        누가 언제 확인했는지 기록됩니다. 재고 부족은 다시 입고되어 해소되면 확인 기록이 지워지고, 다음에 부족해지면 새 경고로 뜹니다.
         ${store.me.role === 'admin' ? '임박 기준일은 관리 > 설정에서 바꿀 수 있습니다.' : ''}</p>
       <div id="a-body" class="muted">불러오는 중…</div>
     </section>`;
@@ -33,8 +34,9 @@ export async function render(root) {
       const all = alerts.filter((a) => a.kind === kind);
       const list = all.filter((a) => !state.unackedOnly || !a.ack);
       const unacked = all.filter((a) => !a.ack).length;
+      const ackedN = all.length - unacked;
       return `<div class="alert-group">
-        <h3><span class="badge ${k.cls}">${unacked}</span> ${k.title} <span class="muted small">${typeof k.desc === 'function' ? k.desc() : k.desc} · 전체 ${all.length}건</span></h3>
+        <h3><span class="badge ${k.cls}">${unacked}</span> ${k.title} <span class="muted small">${typeof k.desc === 'function' ? k.desc() : k.desc} · 전체 ${all.length}건${ackedN ? ` (확인 후 미해결 ${ackedN})` : ''}</span></h3>
         ${list.length ? `<ul class="alert-list">${list.map((a) => item(a, k)).join('')}</ul>` : '<p class="muted small">해당 없음</p>'}
       </div>`;
     }).join('');
@@ -47,7 +49,7 @@ export async function render(root) {
       <div class="grow">
         <a href="javascript:void 0" data-prod="${a.product_id}"><b>${esc(a.name)}</b></a> <span class="muted small">${esc(a.company)} · ${esc(a.cat_no)}</span>
         <div class="small">${a.kind === 'low'
-          ? `총 재고 <b class="low">${fmtQty(a.total)} ${esc(a.unit)}</b> / 최소 ${fmtQty(a.min_stock)}
+          ? `사용 가능 <b class="low">${fmtQty(a.available ?? a.total)} ${esc(a.unit)}</b> / 최소 ${fmtQty(a.min_stock)}${Number(a.total) !== Number(a.available ?? a.total) ? ` <span class="muted">(총 ${fmtQty(a.total)} · 만료·보류 포함)</span>` : ''}${Number(a.incoming) > 0 ? ` · <span class="badge blue">입고 예정 ${fmtQty(a.incoming)}</span>` : ''}
              ${a.open_order ? ` · <a href="#/orders">주문 #${a.open_order.id}</a> ${orderBadge(a.open_order.status)}` : ''}`
           : `Lot <b>${esc(a.lot_no || '-')}</b> · 유효기간 <b>${esc(fmtDate(a.expiry_date))}</b>
              (${a.days_left < 0 ? `${-a.days_left}일 지남` : `D-${a.days_left}`}) · ${fmtQty(a.total)} ${esc(a.unit)} · ${esc(a.status)}

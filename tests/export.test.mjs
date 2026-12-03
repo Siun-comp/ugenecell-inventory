@@ -70,18 +70,21 @@ test('현재 재고: 요약·위치순 상세(실사칸)·제품별 합계, 맑�
   assert.equal(mm.getCell(th.indexOf('재고 상태')).value, '부족');
 });
 
-test('제품 / 기록 / 주문 / 경고 / 전체 백업 내보내기', async () => {
+test('제품 / 기록 / 주문 / 경고 / 전체 자료 내보내기', async () => {
   await ex.exportProducts();
   await ex.exportTransactions(await t.rpc('list_transactions', {}), isoDate(-30), isoDate(0));
   await ex.exportOrders(await t.rpc('list_orders'));
   await ex.exportAlerts(await t.rpc('get_alerts'));
   await ex.exportBackup();
-  for (const prefix of ['제품목록_', '입출고기록_', '주문목록_', '경고목록_', '재고관리_백업_']) {
+  for (const prefix of ['제품목록_', '입출고기록_', '주문목록_', '경고목록_', '재고관리_전체자료_']) {
     const wb = await open(prefix);
     assert.deepEqual(fonts(wb), ['맑은 고딕'], prefix);
     for (const ws of wb.worksheets.filter((w) => w.name !== '요약')) assert.equal(ws.views[0].ySplit, 3, `${prefix} ${ws.name} 틀 고정`);
   }
-  const bk = await open('재고관리_백업_');
+  const bk = await open('재고관리_전체자료_');
+  const sumRows = bk.getWorksheet('요약').getRows(1, bk.getWorksheet('요약').rowCount).map((r) => [String(r.getCell(1).value || '').trim(), String(r.getCell(2).value || '')]);
+  assert.ok(sumRows.some(([k, v]) => k === '용도' && /복원/.test(v)), '엑셀은 DB 복원용이 아님을 명시');
+  assert.ok(sumRows.some(([k, v]) => k === '기록 기간' && /입출고 \d+건/.test(v)));
   assert.deepEqual(bk.worksheets.map((w) => w.name),
     ['요약', '제품', '재고', '기록', '주문', '변경 이력', '실사 기록', '실사 상세', '경고', '보관위치', '분류', '사용자']);
   const rowsOf = (ws) => { const h = ws.getRow(3).values; return ws.getRows(4, ws.rowCount - 3).map((r) => Object.fromEntries(h.map((k, i) => [k, r.getCell(i).value]).filter(([k]) => k))); };
@@ -96,7 +99,7 @@ test('제품 / 기록 / 주문 / 경고 / 전체 백업 내보내기', async () 
   assert.ok(rowsOf(bk.getWorksheet('보관위치')).find((r) => r.보관위치 === '상온 선반')['최근 실사']);
   // 일반 사용자가 받으면 사용자 시트 없음
   t.as('member'); await refreshBootstrap(); await ex.exportBackup(); t.as('admin'); await refreshBootstrap();
-  const bk2 = await open('재고관리_백업_');   // 같은 파일 이름이라 방금 만든 것으로 덮어씀
+  const bk2 = await open('재고관리_전체자료_');   // 같은 파일 이름이라 방금 만든 것으로 덮어씀
   assert.ok(!bk2.worksheets.some((w) => w.name === '사용자'));
   // 실사 화면의 엑셀
   await ex.exportStocktakes(await t.rpc('list_stocktakes', {}));
@@ -152,7 +155,7 @@ test('엑셀 제목행 글자 대비(흰 글자 유지)와 필수 열 표시', a
   assert.equal(headerKey('제품명 (필수)'), 'name');
   assert.equal(headerKey('Cat#*'), 'cat_no');
   // 내보내기 파일 제목행도 흰 글자
-  for (const prefix of ['현재재고_', '재고관리_백업_']) {
+  for (const prefix of ['현재재고_', '재고관리_전체자료_']) {
     for (const w of (await open(prefix)).worksheets.filter((x) => x.name !== '요약')) {
       w.getRow(3).eachCell((c) => assert.equal(c.font?.color?.argb, 'FFFFFFFF', `${prefix} ${w.name} ${c.address}`));
     }

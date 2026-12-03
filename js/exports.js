@@ -1,5 +1,5 @@
 // 각 화면의 엑셀 내보내기 정의 (서식은 xlsx.js)
-import { store, categoryNames, fmtDate, fmtDateTime, today, daysUntil, warnDays, locationPath, locationTree, refreshBootstrap } from './ui.js';
+import { store, categoryNames, fmtDate, fmtDateTime, today, daysUntil, warnDays, locationPath, locationTree, refreshBootstrap, availableOf, isLowStock } from './ui.js';
 import { exportXlsx } from './xlsx.js';
 
 const num = (v) => (v === null || v === undefined || v === '' ? '' : Math.round(Number(v) * 1000) / 1000);
@@ -31,10 +31,10 @@ function productTotals(products, stock) {
   return products.filter((p) => p.active).map((p) => {
     const mine = stock.filter((s) => s.product_id === p.id);
     const earliest = mine.map((s) => s.expiry_date).filter(Boolean).sort()[0];
-    const low = p.min_stock > 0 && p.total <= p.min_stock;
+    const low = isLowStock(p);
     return {
       분류: p.category, 세부분류: p.subcategory || '', 제품명: p.name, 회사: p.company, 'Cat#': p.cat_no, '규격/농도': p.spec, 단위: p.unit,
-      '총 재고': num(p.total), 최소재고: num(p.min_stock) || '', '재고 상태': low ? '부족' : '', 'Lot·위치 수': mine.length,
+      '사용 가능': num(availableOf(p)), '총 재고': num(p.total), '입고 예정': num(p.incoming) || '', 최소재고: num(p.min_stock) || '', '재고 상태': low ? '부족' : '', 'Lot·위치 수': mine.length,
       '가장 빠른 유효기간': fmtDate(earliest), 'GTIN': p.gtin || '',
       _tone: low ? 'red' : expiryTone(earliest) === 'red' ? 'orange' : null,
     };
@@ -77,10 +77,10 @@ export async function exportStock() {
 // ---------- 제품 ----------
 function productRows(products) {
   return products.map((p) => {
-    const low = p.min_stock > 0 && p.total <= p.min_stock;
+    const low = isLowStock(p);
     return {
       분류: p.category, 세부분류: p.subcategory || '', 제품명: p.name, 회사: p.company, 'Cat#': p.cat_no, '규격/농도': p.spec, 단위: p.unit,
-      '총 재고': num(p.total), 최소재고: num(p.min_stock) || '', '재고 상태': !p.active ? '미사용' : low ? '부족' : '',
+      '사용 가능': num(availableOf(p)), '총 재고': num(p.total), '입고 예정': num(p.incoming) || '', 최소재고: num(p.min_stock) || '', '재고 상태': !p.active ? '미사용' : low ? '부족' : '',
       CAS: p.cas_no, 유해성: p.hazard, GTIN: p.gtin || '', 설명: p.description, 비고: p.note,
       _tone: !p.active ? 'gray' : low ? 'red' : null,
     };
@@ -132,7 +132,7 @@ const KIND = { expired: '유효기간 만료', expiring: '유효기간 임박', 
 function alertRows(alerts) {
   return alerts.map((a) => ({
         구분: KIND[a.kind], 제품명: a.name, 회사: a.company, 'Cat#': a.cat_no, Lot: a.lot_no ?? '', 유효기간: fmtDate(a.expiry_date),
-        '남은 일수': a.days_left ?? '', 수량: num(a.total), 단위: a.unit, 최소재고: a.min_stock !== undefined ? num(a.min_stock) : '', 위치: a.locations ?? '',
+        '남은 일수': a.days_left ?? '', 수량: num(a.kind === 'low' ? (a.available ?? a.total) : a.total), 단위: a.unit, 최소재고: a.min_stock !== undefined ? num(a.min_stock) : '', 위치: a.locations ?? '',
         확인: a.ack ? '확인' : '', 확인자: a.ack?.user_name ?? '', 확인일시: a.ack ? fmtDateTime(a.ack.acked_at) : '', 확인메모: a.ack?.note ?? '',
         _tone: a.ack ? 'gray' : a.kind === 'expiring' ? 'orange' : 'red',
       }));
@@ -145,35 +145,28 @@ export async function exportAlerts(alerts) {
 
 // ---------- 실사 ----------
 const RESULT_TONE = { 출고: 'blue', 실사조정: 'orange', '추가 발견': 'green' };
-async function stocktakeDetails(list) {
-  const out = [];
-  for (let i = 0; i < list.length; i += 8) {   // 한 번에 8건씩 (서버 부담 줄이기)
-    out.push(...await Promise.all(list.slice(i, i + 8).map((s) => store.api.rpc('get_stocktake', { p_id: s.id }))));
-  }
-  return out;
-}
 function stocktakeRows(list) {
   return list.map((s) => ({
     실사번호: s.id, 일시: fmtDateTime(s.created_at), '실사 위치': s.location, '확인 건수': s.checked, '차이 건수': s.diffs, '추가 발견': s.found,
     메모: s.note || '', 사용자: s.user_name || '', _tone: s.diffs ? 'orange' : null,
   }));
 }
-function stocktakeItemRows(details) {
-  return details.flatMap((s) => s.items.map((i) => ({
-    실사번호: s.id, 일시: fmtDateTime(s.created_at), '실사 위치': s.location, 제품명: i.product || '', 회사: i.company || '', 'Cat#': i.cat_no || '',
+function stocktakeItemRows(items) {
+  return items.map((i) => ({
+    실사번호: i.stocktake_id, 일시: fmtDateTime(i.created_at), '실사 위치': i.st_location, 제품명: i.product || '', 회사: i.company || '', 'Cat#': i.cat_no || '',
     Lot: i.lot_no || '', 위치: i.location || '', '장부 수량': num(i.expected), '실제 수량': num(i.counted), 차이: num(i.delta), 단위: i.unit || '',
-    결과: i.result, 사유: i.reason || '', 메모: i.note || '', 사용자: s.user_name || '', _tone: RESULT_TONE[i.result] || null,
-  })));
+    결과: i.result, 사유: i.reason || '', 메모: i.note || '', 사용자: i.user_name || '', _tone: RESULT_TONE[i.result] || null,
+  }));
 }
-const stocktakeSheets = (list, details, period) => [
+const stocktakeSheets = (list, items, period) => [
   { name: '실사 기록', title: `실사 기록${period}`, rows: stocktakeRows(list), freezeCols: 3, center: ['실사번호', '확인 건수', '차이 건수', '추가 발견', '사용자'],
     note: '주황 = 차이 있음' },
-  { name: '실사 상세', title: `실사 항목별 결과${period}`, rows: stocktakeItemRows(details), freezeCols: 4, center: ['실사번호', '단위', '결과'],
+  { name: '실사 상세', title: `실사 항목별 결과${period}`, rows: stocktakeItemRows(items), freezeCols: 4, center: ['실사번호', '단위', '결과'],
     note: '파랑 = 출고 처리, 주황 = 실사조정, 초록 = 추가 발견' },
 ];
 export async function exportStocktakes(list) {
-  const details = await stocktakeDetails(list);
-  await exportXlsx(`실사기록_${today()}.xlsx`, stocktakeSheets(list, details, ''));
+  const items = await store.api.rpc('list_stocktake_items');
+  await exportXlsx(`실사기록_${today()}.xlsx`, stocktakeSheets(list, items, ''));
 }
 
 // ---------- 분류 / 사용자 ----------
@@ -188,29 +181,34 @@ function userRows(users) {
     가입일: fmtDateTime(u.created_at), _tone: u.active ? null : 'gray' }));
 }
 
-// ---------- 전체 백업 ----------
+// ---------- 전체 자료 (모든 기간, 보관·열람용. DB 복원은 GitHub 의 DB 백업으로) ----------
+const ALL = 1000000;   // 엑셀 한 시트 최대 약 104만 행
 export async function exportBackup() {
-  const from = new Date(Date.now() - 365 * 864e5).toISOString().slice(0, 10);
   await refreshBootstrap();
   const isAdmin = store.me?.role === 'admin';
   const [products, stock, alerts, tx, orders, audit, stAll, users] = await Promise.all([
     store.api.rpc('list_products'), store.api.rpc('list_stock'), store.api.rpc('get_alerts'),
-    store.api.rpc('list_transactions', { p_limit: 20000, p_from: from }), store.api.rpc('list_orders'),
-    store.api.rpc('list_audit', { p_limit: 20000, p_from: from }), store.api.rpc('list_stocktakes', { p_limit: 1000 }),
+    store.api.rpc('list_transactions', { p_limit: ALL }), store.api.rpc('list_orders'),
+    store.api.rpc('list_audit', { p_limit: ALL }), store.api.rpc('list_stocktakes', { p_limit: ALL }),
     isAdmin ? store.api.rpc('list_users') : Promise.resolve(null),
   ]);
-  const stList = stAll.filter((s) => fmtDate(s.created_at) >= from);
-  const stDetails = await stocktakeDetails(stList);
-  await exportXlsx(`재고관리_백업_${today()}.xlsx`, [
-    { name: '요약', title: '전체 백업 요약', kv: [...stockSummary(products, stock, alerts), ['', ''], ['기록 기간', `${from} ~ ${today()} (${tx.length}건)`],
-      ['주문', `${orders.length}건`], ['실사', `${stList.length}건 (${from} 이후)`], ['경고', `${alerts.length}건 (확인 ${alerts.filter((a) => a.ack).length}건)`],
+  const stList = stAll;
+  const stItems = await store.api.rpc('list_stocktake_items');
+  const first = [...tx, ...audit].map((r) => fmtDate(r.created_at)).filter(Boolean).sort()[0] || today();
+  const cut = tx.length >= ALL || audit.length >= ALL;
+  await exportXlsx(`재고관리_전체자료_${today()}.xlsx`, [
+    { name: '요약', title: '전체 자료 요약 (모든 기간)', kv: [
+      ['용도', '보관·열람용 엑셀 자료입니다. DB 를 되살리는(복원) 용도가 아닙니다 — 복원은 GitHub 의 DB 백업 파일로 합니다.'],
+      ...(cut ? [['주의', '기록이 엑셀 한도(약 100만 행)를 넘어 일부가 빠졌습니다. 기간별로 나눠 내보내세요.', 'red']] : []),
+      ['', ''], ...stockSummary(products, stock, alerts), ['', ''], ['기록 기간', `${first} ~ ${today()} (입출고 ${tx.length}건 · 변경 이력 ${audit.length}건)`],
+      ['주문', `${orders.length}건`], ['실사', `${stList.length}건 (항목 ${stItems.length}건)`], ['경고', `${alerts.length}건 (확인 ${alerts.filter((a) => a.ack).length}건)`],
       ['사용자 목록', users ? `${users.length}명 (관리자가 내려받을 때만 포함)` : '관리자가 내려받을 때만 포함']] },
     { name: '제품', title: '제품 목록', rows: productRows(products), freezeCols: 2, center: ['분류', '재고 상태', '단위'] },
     { name: '재고', title: '재고 상세 (보관위치순)', rows: stockDetail(stock), freezeCols: 3, center: ['분류', '관리상태', '소분', '단위', '남은 일수'] },
-    { name: '기록', title: `입출고 기록 (${from} ~ ${today()})`, rows: txRows(tx), freezeCols: 3, center: ['유형', '단위', '사용자'] },
+    { name: '기록', title: `입출고 기록 (${first} ~ ${today()})`, rows: txRows(tx), freezeCols: 3, center: ['유형', '단위', '사용자'] },
     { name: '주문', title: '주문 목록', rows: orderRows(orders), freezeCols: 2, center: ['번호', '상태', '긴급', '분류', '단위'] },
-    { name: '변경 이력', title: `변경 이력 (${from} ~ ${today()})`, rows: auditRows(audit), freezeCols: 3, center: ['대상', '작업', '사용자'], widths: { '변경 내용': 60 } },
-    ...stocktakeSheets(stList, stDetails, ` (${from} ~ ${today()})`),
+    { name: '변경 이력', title: `변경 이력 (${first} ~ ${today()})`, rows: auditRows(audit), freezeCols: 3, center: ['대상', '작업', '사용자'], widths: { '변경 내용': 60 } },
+    ...stocktakeSheets(stList, stItems, ' (모든 기간)'),
     { name: '경고', title: '경고 목록 (현재)', rows: alertRows(alerts), freezeCols: 2, center: ['구분', '단위', '남은 일수', '확인'], note: '회색 = 확인 완료' },
     { name: '보관위치', title: '보관위치', rows: locationTree(true).map((l) => ({ 보관위치: l.path, 메모: l.note, 상태: l.active ? '' : '숨김',
       '최근 실사': l.last_count ? fmtDate(l.last_count) : '', _tone: l.active ? null : 'gray' })) },

@@ -189,7 +189,7 @@ export async function render(root) {
         <div class="export-list">
           <button class="btn" data-exp="stock"><b>현재 재고</b><span class="muted small">요약 · 위치순 상세(실사 점검표) · 제품별 합계</span></button>
           <button class="btn" data-exp="products"><b>제품 목록</b><span class="muted small">총 재고 · 최소재고 · 부족 표시</span></button>
-          <button class="btn" data-exp="all"><b>전체 백업</b><span class="muted small">요약 · 제품 · 재고 · 기록(1년) · 주문 · 보관위치</span></button>
+          <button class="btn" data-exp="all"><b>전체 자료</b><span class="muted small">모든 기간 · 제품 · 재고 · 기록 · 주문 · 실사 · 변경 이력 · 분류 (보관·열람용, DB 복원은 별도 DB 백업)</span></button>
         </div>
         <p class="hint">입출고 기록은 <a href="#/history">기록</a> 메뉴에서 기간을 정해 내보낼 수 있습니다.</p>
       </section>

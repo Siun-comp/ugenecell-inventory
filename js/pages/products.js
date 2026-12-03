@@ -1,5 +1,5 @@
 // 제품 목록 (제품별 총 재고 / 최소재고)
-import { store, esc, $, fmtQty, fmtDateTime, options, categoryFilterOptions, matchCategory, catTag, debounce, expiryBadge, statusBadge, locationPath, modal } from '../ui.js';
+import { store, isLowStock, stockText, esc, $, fmtQty, fmtDateTime, options, categoryFilterOptions, matchCategory, catTag, debounce, expiryBadge, statusBadge, locationPath, modal } from '../ui.js';
 import { icon } from '../icons.js';
 import { registerByBarcode, bulkBarcodeRegister } from '../barcode-register.js';
 import { openOrderRequest } from './orders.js';
@@ -22,14 +22,14 @@ export async function render(root) {
       </div>
       <div id="p-count" class="muted small"></div>
       <div class="table-wrap"><table class="table cardify" id="p-table">
-        <thead><tr><th>분류</th><th>제품명</th><th>회사</th><th>Cat#</th><th>규격</th><th class="num">총 재고</th><th class="num">최소</th><th></th></tr></thead>
+        <thead><tr><th>분류</th><th>제품명</th><th>회사</th><th>Cat#</th><th>규격</th><th class="num" title="만료·보류·폐기대기 제외">사용 가능</th><th class="num">최소</th><th></th></tr></thead>
         <tbody><tr><td colspan="8" class="muted">불러오는 중…</td></tr></tbody>
       </table></div>
     </section>`;
 
   let rows = [];
   const load = async () => { rows = await store.api.rpc('list_products'); draw(); };
-  const isLow = (p) => p.min_stock > 0 && p.total <= p.min_stock;
+  const isLow = isLowStock;
   const draw = () => {
     const q = state.q.trim().toLowerCase();
     const list = rows.filter((p) => (state.inactive || p.active) && matchCategory(state.category, p.category, p.subcategory) &&
@@ -41,7 +41,7 @@ export async function render(root) {
         <td class="hide-card">${catTag(p.category, p.subcategory)}</td>
         <td class="card-title"><span class="show-card">${catTag(p.category, p.subcategory)}</span> <b>${esc(p.name)}</b>${p.hazard ? ` <span class="badge red" title="유해성">${esc(p.hazard)}</span>` : ''}${p.active ? '' : ' <span class="badge gray">미사용</span>'}</td>
         <td data-label="회사">${esc(p.company)}</td><td data-label="Cat#">${esc(p.cat_no)}</td><td data-label="규격" class="small">${esc(p.spec)}</td>
-        <td data-label="총 재고" class="num ${isLow(p) ? 'low' : ''}"><b>${fmtQty(p.total)}</b> ${esc(p.unit)}</td>
+        <td data-label="사용 가능" class="num ${isLow(p) ? 'low' : ''}">${stockText(p)}</td>
         <td data-label="최소" class="num muted">${p.min_stock > 0 ? fmtQty(p.min_stock) : '-'}</td>
         <td class="card-actions">${isLow(p) ? '<span class="badge red">부족</span>' : ''}</td>
       </tr>`).join('') : `<tr><td colspan="8" class="muted center">제품이 없습니다.</td></tr>`;
@@ -81,7 +81,7 @@ export async function showProduct(p) {
       <div class="summary">
         ${catTag(p.category, p.subcategory)} ${esc(p.company)} · Cat# <b>${esc(p.cat_no)}</b>${p.spec ? ' · ' + esc(p.spec) : ''}<br>
         ${p.cas_no ? `CAS ${esc(p.cas_no)} · ` : ''}${p.hazard ? `유해성 <b>${esc(p.hazard)}</b> · ` : ''}
-        총 재고 <b>${fmtQty(p.total)} ${esc(p.unit)}</b>${p.min_stock > 0 ? ` / 최소 ${fmtQty(p.min_stock)}` : ''}
+        사용 가능 ${stockText(p)}${p.min_stock > 0 ? ` / 최소 ${fmtQty(p.min_stock)}` : ''}
         ${p.description ? `<div class="muted">${esc(p.description)}</div>` : ''}
         ${p.note ? `<div class="muted">비고: ${esc(p.note)}</div>` : ''}
       </div>

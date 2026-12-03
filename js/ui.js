@@ -27,6 +27,16 @@ export function fmtDate(d) {
   const p = (n) => String(n).padStart(2, '0');
   return `${t.getFullYear()}-${p(t.getMonth() + 1)}-${p(t.getDate())}`;
 }
+// 재고: 사용 가능(만료·보류·폐기대기 제외) 기준. 총량과 다르면 함께 표시, 주문중 남은 수량은 '입고 예정'
+export const availableOf = (p) => Number(p.available ?? p.total ?? 0);
+export const isLowStock = (p) => p.min_stock > 0 && availableOf(p) <= Number(p.min_stock);
+export function stockText(p, { incoming = true } = {}) {
+  const avail = availableOf(p), total = Number(p.total ?? avail);
+  let h = `<b>${fmtQty(avail)}</b> ${esc(p.unit)}`;
+  if (Math.abs(total - avail) > 1e-9) h += ` <span class="muted small" title="만료·보류·폐기대기를 포함한 실제 보관량">(총 ${fmtQty(total)})</span>`;
+  if (incoming && Number(p.incoming) > 0) h += ` <span class="badge blue" title="주문중인 주문의 남은 수량">입고 예정 ${fmtQty(p.incoming)}</span>`;
+  return h;
+}
 export function fmtDateTime(d) {
   if (!d) return '';
   const t = new Date(d);
