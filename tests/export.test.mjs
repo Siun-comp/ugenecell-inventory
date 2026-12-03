@@ -29,6 +29,12 @@ await t.rpc('receive', { p: { product_id: pA, lot_no: 'OLD', expiry_date: isoDat
 await t.rpc('receive', { p: { product_id: pA, lot_no: 'SOON', expiry_date: isoDate(10), qty: 2, location_id: shelf } });
 await t.rpc('receive', { p: { product_id: pB, qty: 10, location_id: shelf } });
 await t.rpc('create_order', { p: { product_id: pA, qty: 5, urgency: '긴급' } });
+await t.db.query(`update public.lots set note = '뚜껑 교체함' where lot_no = 'SOON'`);
+{ // 상온 선반 실사: SOON 2 → 1 (파손), tip 일치
+  const st = (await t.rpc('list_stock')).filter((s) => s.location_id === shelf);
+  await t.rpc('submit_stocktake', { p: { location_id: shelf, note: '정기 실사', items: st.map((s) => ({ lot_id: s.lot_id, location_id: shelf, expected: Number(s.qty),
+    counted: s.lot_no === 'SOON' ? 1 : Number(s.qty), reason: s.lot_no === 'SOON' ? '파손/분실' : undefined })) } });
+}
 await refreshBootstrap();
 
 test('현재 재고: 요약·위치순 상세(실사칸)·제품별 합계, 맑은 고딕, 날짜/숫자 형식, 색 표시', async () => {
@@ -43,6 +49,14 @@ test('현재 재고: 요약·위치순 상세(실사칸)·제품별 합계, 맑�
   const head = ws.getRow(3).values.slice(1);
   assert.ok(head.includes('실사 수량(기입)') && head[0] === '보관위치');
   const col = (h) => head.indexOf(h) + 1;
+  const soon = ws.getRows(4, ws.rowCount - 3).find((r) => r.getCell(col('Lot')).value === 'SOON');
+  assert.equal(soon.getCell(col('Lot 메모')).value, '뚜껑 교체함');
+  // 요약: 위치별 최근 실사
+  const sum = wb.getWorksheet('요약');
+  const kv = Object.fromEntries(sum.getRows(1, sum.rowCount).map((r) => [String(r.getCell(1).value || '').trim(), r.getCell(2).value]));
+  const { today } = await import('../js/ui.js');
+  assert.equal(kv['상온 선반'], today(), '한국 날짜 기준 (자정~오전 9시에도 하루 전으로 밀리지 않음)');
+  assert.equal(kv['냉동고'], '기록 없음');
   // 위치 트리 순서: 냉동고 > 1칸 이 상온 선반보다 먼저
   assert.equal(ws.getRow(4).getCell(1).value, '냉동고 > 1칸');
   const exp = ws.getRow(4).getCell(col('유효기간'));
@@ -68,7 +82,27 @@ test('제품 / 기록 / 주문 / 경고 / 전체 백업 내보내기', async () 
     for (const ws of wb.worksheets.filter((w) => w.name !== '요약')) assert.equal(ws.views[0].ySplit, 3, `${prefix} ${ws.name} 틀 고정`);
   }
   const bk = await open('재고관리_백업_');
-  assert.deepEqual(bk.worksheets.map((w) => w.name), ['요약', '제품', '재고', '기록', '주문', '변경 이력', '보관위치']);
+  assert.deepEqual(bk.worksheets.map((w) => w.name),
+    ['요약', '제품', '재고', '기록', '주문', '변경 이력', '실사 기록', '실사 상세', '경고', '보관위치', '분류', '사용자']);
+  const rowsOf = (ws) => { const h = ws.getRow(3).values; return ws.getRows(4, ws.rowCount - 3).map((r) => Object.fromEntries(h.map((k, i) => [k, r.getCell(i).value]).filter(([k]) => k))); };
+  const det = rowsOf(bk.getWorksheet('실사 상세'));
+  const broken = det.find((r) => r.Lot === 'SOON');
+  assert.deepEqual([broken['장부 수량'], broken['실제 수량'], broken.차이, broken.결과, broken.사유], [2, 1, -1, '실사조정', '파손/분실']);
+  assert.equal(rowsOf(bk.getWorksheet('실사 기록'))[0]['차이 건수'], 1);
+  assert.ok(rowsOf(bk.getWorksheet('분류')).some((r) => r.대분류 === '시료' && r.세부분류 === '표준물질'));
+  const us = rowsOf(bk.getWorksheet('사용자'));
+  assert.ok(us.some((r) => r.이메일 === 'admin@t' && r.권한 === '관리자'));
+  assert.ok(!Object.keys(us[0]).some((k) => /비밀번호/.test(k)));
+  assert.ok(rowsOf(bk.getWorksheet('보관위치')).find((r) => r.보관위치 === '상온 선반')['최근 실사']);
+  // 일반 사용자가 받으면 사용자 시트 없음
+  t.as('member'); await refreshBootstrap(); await ex.exportBackup(); t.as('admin'); await refreshBootstrap();
+  const bk2 = await open('재고관리_백업_');   // 같은 파일 이름이라 방금 만든 것으로 덮어씀
+  assert.ok(!bk2.worksheets.some((w) => w.name === '사용자'));
+  // 실사 화면의 엑셀
+  await ex.exportStocktakes(await t.rpc('list_stocktakes', {}));
+  const sx = await open('실사기록_');
+  assert.deepEqual(sx.worksheets.map((w) => w.name), ['실사 기록', '실사 상세']);
+  assert.deepEqual(fonts(sx), ['맑은 고딕']);
   const tx = (await open('입출고기록_')).worksheets[0];
   assert.ok(tx.getRow(4).getCell(1).value instanceof Date, '일시는 날짜시간 형식');
   const od = (await open('주문목록_')).worksheets[0];

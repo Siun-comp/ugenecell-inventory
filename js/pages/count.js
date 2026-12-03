@@ -2,6 +2,7 @@
 import { store, esc, $, $$, fmtQty, fmtDate, fmtDateTime, daysUntil, locationTree, descendantIds, locationPath, locationOptions,
   options, STATUSES, modal, toast, confirmBox, catTag, expiryBadge, refreshBootstrap, refreshAlertBadge, debounce } from '../ui.js';
 import { icon } from '../icons.js';
+import { exportStocktakes } from '../exports.js';
 import { scanWithCamera, parseBarcode } from '../scanner.js';
 import { attachProductPicker } from '../picker.js';
 
@@ -16,7 +17,7 @@ const clearDraft = () => { try { localStorage.removeItem(draftKey()); } catch { 
 
 function ago(date) {
   if (!date) return '<span class="muted">실사 기록 없음</span>';
-  const d = -daysUntil(String(date).slice(0, 10));
+  const d = -daysUntil(fmtDate(date));
   return `${fmtDate(date)} <span class="muted">(${d === 0 ? '오늘' : `${d}일 전`})</span>`;
 }
 
@@ -50,7 +51,7 @@ async function start(root, draft) {
         </li>`).join('') || '<li class="muted">보관위치가 없습니다.</li>'}</ul>
     </section>
     <section class="card">
-      <h3>실사 기록</h3>
+      <div class="row-between"><h3>실사 기록</h3>${history.length ? `<button class="btn sm" id="c-export" title="실사 기록과 항목별 결과를 엑셀로">${icon('sheet', 14)} 엑셀</button>` : ''}</div>
       ${history.length ? `<ul class="list">${history.map((h) => `<li class="clickable-row" data-st="${h.id}">
         <b>${esc(h.location)}</b> <span class="muted small">실사 #${h.id}</span>
         <div class="small">확인 ${h.checked}건 · ${h.diffs ? `<span class="low">차이 ${h.diffs}건</span>` : '차이 없음'}${h.found ? ` · 추가 발견 ${h.found}건` : ''}${h.note ? ` · ${esc(h.note)}` : ''}</div>
@@ -58,6 +59,10 @@ async function start(root, draft) {
     </section>`;
 
   root.querySelector('#c-resume')?.addEventListener('click', () => { location.hash = '#/count?resume'; });
+  root.querySelector('#c-export')?.addEventListener('click', async (e) => {
+    const b = e.currentTarget; b.disabled = true;
+    try { await exportStocktakes(await store.api.rpc('list_stocktakes', { p_limit: 1000 })); } catch (err) { toast(err.message, 'error'); } finally { b.disabled = false; }
+  });
   root.querySelector('#c-discard')?.addEventListener('click', async () => {
     if (await confirmBox('진행 중인 실사 버리기', '입력한 확인 내용이 모두 사라집니다. (재고에는 아무 변화 없음)', { danger: true, label: '버리기' })) { clearDraft(); start(root, null); }
   });

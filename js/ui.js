@@ -17,7 +17,16 @@ export function fmtQty(n) {
   if (!isFinite(x)) return '';
   return (Math.round(x * 1000) / 1000).toLocaleString('ko-KR', { maximumFractionDigits: 3 });
 }
-export function fmtDate(d) { return d ? String(d).slice(0, 10) : ''; }
+// 날짜만 있는 값(유효기간 등)은 그대로, 시각이 있는 값(DB 의 UTC 시각)은 이 컴퓨터 시간대(한국) 날짜로
+export function fmtDate(d) {
+  if (!d) return '';
+  const s = String(d);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const t = d instanceof Date ? d : new Date(s);
+  if (isNaN(t)) return s.slice(0, 10);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${t.getFullYear()}-${p(t.getMonth() + 1)}-${p(t.getDate())}`;
+}
 export function fmtDateTime(d) {
   if (!d) return '';
   const t = new Date(d);
