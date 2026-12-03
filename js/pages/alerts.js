@@ -2,6 +2,7 @@
 import { store, esc, $, fmtQty, fmtDate, fmtDateTime, modal, toast, refreshAlertBadge, warnDays, downloadXlsx } from '../ui.js';
 import { showProduct } from './products.js';
 import { openOrderRequest, orderBadge } from './orders.js';
+import { exportAlerts } from '../exports.js';
 
 const state = { unackedOnly: true };
 
@@ -84,13 +85,7 @@ export async function render(root) {
       await store.api.rpc('unack_alert', { p_key: key }); load();
     }
   });
-  $('#a-xlsx').addEventListener('click', () => downloadXlsx(`경고목록_${new Date().toISOString().slice(0, 10)}.xlsx`, {
-    경고: alerts.map((a) => ({
-      구분: KINDS[a.kind].title, 제품명: a.name, 회사: a.company, 'Cat#': a.cat_no, Lot: a.lot_no ?? '',
-      유효기간: a.expiry_date ?? '', 수량: Number(a.total), 단위: a.unit, 최소재고: a.min_stock ?? '', 위치: a.locations ?? '',
-      확인자: a.ack?.user_name ?? '', 확인일시: a.ack ? fmtDateTime(a.ack.acked_at) : '', 확인메모: a.ack?.note ?? '',
-    })),
-  }).catch((err) => toast(err.message, 'error')));
+  $('#a-xlsx').addEventListener('click', () => exportAlerts(alerts).catch((err) => toast(err.message, 'error')));
 
   await load();
 }

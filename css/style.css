@@ -392,3 +392,4 @@ label[hidden] { display: none; }
 .fefo-head { padding: 4px 6px 8px; }
 .fefo-table td.take { color: var(--brand); }
 .fefo-table td { white-space: normal; }
+.export-list .btn { flex-direction: column; align-items: flex-start; gap: 2px; height: auto; padding: 10px 14px; text-align: left; white-space: normal; }

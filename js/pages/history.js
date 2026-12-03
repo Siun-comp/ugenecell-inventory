@@ -1,5 +1,6 @@
 // 입출고 기록
 import { TYPE_COLOR } from './dashboard.js';
+import { exportTransactions } from '../exports.js';
 import { store, esc, $, fmtQty, fmtDateTime, today, options, TX_TYPES, debounce, downloadXlsx, toast } from '../ui.js';
 
 const state = { from: today(-30), to: today(), type: '', q: '' };
@@ -59,7 +60,7 @@ export async function render(root) {
   $('#h-type').addEventListener('change', (e) => { state.type = e.target.value; draw(); });
   $('#h-q').addEventListener('input', debounce((e) => { state.q = e.target.value; draw(); }));
   $('#h-xlsx').addEventListener('click', async () => {
-    try { await downloadXlsx(`입출고기록_${state.from}_${state.to}.xlsx`, { 기록: filtered().map(txRow) }); }
+    try { await exportTransactions(filtered(), state.from, state.to); }
     catch (e) { toast(e.message, 'error'); }
   });
 

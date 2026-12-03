@@ -1,19 +1,9 @@
 // 엑셀 일괄등록 / 내보내기
 import { store, esc, $, fmtQty, fmtDate, CATEGORIES, STATUSES, loadXLSX, downloadXlsx, toast, refreshBootstrap, refreshAlertBadge, locationPath, locationTree, confirmBox } from '../ui.js';
-import { txRow } from './history.js';
+import { exportStock, exportProducts, exportBackup } from '../exports.js';
+import { loadExcelJS, applyFont, saveWorkbook } from '../xlsx.js';
 
 // 양식 생성은 ExcelJS (틀 고정·드롭다운·서식 지원), 읽기는 SheetJS
-let excelJsPromise;
-function loadExcelJS() {
-  excelJsPromise ??= new Promise((resolve, reject) => {
-    const sc = document.createElement('script');
-    sc.src = 'https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js';
-    sc.onload = () => resolve(window.ExcelJS);
-    sc.onerror = () => reject(new Error('엑셀 라이브러리를 불러오지 못했습니다. 인터넷 연결을 확인하세요.'));
-    document.head.append(sc);
-  });
-  return excelJsPromise;
-}
 
 const BRAND = 'FF147FB3', BORDER = { style: 'thin', color: { argb: 'FFD5DDE5' } };
 const ROWS = 500; // 입력 가능 행 수 (드롭다운 적용 범위)
@@ -36,7 +26,7 @@ function simpleSheet(wb, name, columns, rows, { color } = {}) {
   return ws;
 }
 
-async function downloadTemplate() {
+export async function downloadTemplate() {
   const [ExcelJS, products] = await Promise.all([loadExcelJS(), store.api.rpc('list_products')]);
   await refreshBootstrap();
   const locs = locationTree().map((l) => l.path);
@@ -98,11 +88,8 @@ async function downloadTemplate() {
   guide.getColumn(2).alignment = { wrapText: true, vertical: 'top' };
   guide.getColumn(1).font = { bold: true };
 
-  const buf = await wb.xlsx.writeBuffer();
-  const url = URL.createObjectURL(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
-  const link = Object.assign(document.createElement('a'), { href: url, download: '재고_일괄등록_양식.xlsx' });
-  document.body.append(link); link.click(); link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 2000);
+  wb.worksheets.forEach((w) => applyFont(w, w.name === '입고목록' ? ROWS : 0));
+  await saveWorkbook(wb, '재고_일괄등록_양식.xlsx');
 }
 
 // 엑셀 열 이름 ↔ 내부 필드
@@ -171,9 +158,9 @@ export async function render(root) {
       <section class="card">
         <h3>내보내기</h3>
         <div class="export-list">
-          <button class="btn" data-exp="stock">현재 재고 (Lot·위치별)</button>
-          <button class="btn" data-exp="products">제품 목록 (총 재고)</button>
-          <button class="btn" data-exp="all">전체 백업 (제품 + 재고 + 기록 1년)</button>
+          <button class="btn" data-exp="stock"><b>현재 재고</b><span class="muted small">요약 · 위치순 상세(실사 점검표) · 제품별 합계</span></button>
+          <button class="btn" data-exp="products"><b>제품 목록</b><span class="muted small">총 재고 · 최소재고 · 부족 표시</span></button>
+          <button class="btn" data-exp="all"><b>전체 백업</b><span class="muted small">요약 · 제품 · 재고 · 기록(1년) · 주문 · 보관위치</span></button>
         </div>
         <p class="hint">입출고 기록은 <a href="#/history">기록</a> 메뉴에서 기간을 정해 내보낼 수 있습니다.</p>
       </section>
@@ -240,27 +227,13 @@ export async function render(root) {
   };
 
   // 내보내기
-  const stockRows = (stock) => stock.map((s) => ({
-    분류: s.category, 제품명: s.name, 회사: s.company, 'Cat#': s.cat_no, '규격/농도': s.spec, Lot: s.lot_no,
-    유효기간: fmtDate(s.expiry_date), 관리상태: s.status, 보관위치: locationPath(s.location_id), 수량: Number(s.qty), 단위: s.unit,
-    소분여부: s.parent_lot_id ? '소분' : '', 입고일: fmtDate(s.received_date), CAS: s.cas_no, 유해성: s.hazard, 'Lot 비고': s.lot_note,
-  }));
-  const productRows = (products) => products.map((p) => ({
-    분류: p.category, 제품명: p.name, 회사: p.company, 'Cat#': p.cat_no, 단위: p.unit, '규격/농도': p.spec,
-    '총 재고': Math.round(Number(p.total) * 1000) / 1000, 최소재고: Number(p.min_stock), 부족: p.min_stock > 0 && p.total <= p.min_stock ? '부족' : '',
-    CAS: p.cas_no, 유해성: p.hazard, 설명: p.description, 비고: p.note, 사용: p.active ? 'Y' : 'N',
-  }));
   root.querySelector('.export-list').addEventListener('click', async (e) => {
-    const kind = e.target.closest('[data-exp]')?.dataset.exp; if (!kind) return;
-    const d = new Date().toISOString().slice(0, 10);
+    const b = e.target.closest('[data-exp]'); if (!b) return;
+    b.disabled = true;
     try {
-      if (kind === 'stock') await downloadXlsx(`현재재고_${d}.xlsx`, { 재고: stockRows(await store.api.rpc('list_stock')) });
-      if (kind === 'products') await downloadXlsx(`제품목록_${d}.xlsx`, { 제품: productRows(await store.api.rpc('list_products')) });
-      if (kind === 'all') {
-        const [p, s, t] = await Promise.all([store.api.rpc('list_products'), store.api.rpc('list_stock'),
-          store.api.rpc('list_transactions', { p_limit: 20000, p_from: new Date(Date.now() - 365 * 864e5).toISOString().slice(0, 10) })]);
-        await downloadXlsx(`재고관리_백업_${d}.xlsx`, { 제품: productRows(p), 재고: stockRows(s), 기록: t.map(txRow) });
-      }
-    } catch (err) { toast(err.message, 'error'); }
+      if (b.dataset.exp === 'stock') await exportStock();
+      if (b.dataset.exp === 'products') await exportProducts();
+      if (b.dataset.exp === 'all') await exportBackup();
+    } catch (err) { toast(err.message, 'error'); } finally { b.disabled = false; }
   });
 }

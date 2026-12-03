@@ -4,6 +4,7 @@ import { store, esc, $, $$, fmtQty, fmtDate, fmtDateTime, today, options, CATEGO
 import { icon } from '../icons.js';
 import { scanButton, attachScan } from '../scanner.js';
 import { attachProductPicker } from '../picker.js';
+import { exportOrders } from '../exports.js';
 
 const api = () => store.api;
 const isAdmin = () => store.me?.role === 'admin';
@@ -218,12 +219,7 @@ export async function render(root) {
   $('.tabs.inline', root).addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (b) { state.tab = b.dataset.tab; draw(); } });
   $('#o-q').addEventListener('input', debounce((e) => { state.q = e.target.value; draw(); }));
   $('#o-new').addEventListener('click', async () => { if (await openOrderRequest()) load(); });
-  $('#o-xlsx').addEventListener('click', () => downloadXlsx(`주문목록_${today()}.xlsx`, { 주문: filtered().map((o) => ({
-    번호: o.id, 상태: o.status, 긴급: o.urgency, 분류: o.category, 품목: o.item_name, 회사: o.company, 'Cat#': o.cat_no, 규격: o.spec,
-    수량: Number(o.qty), 단위: o.unit, 입고수량: Number(o.received_qty), 단가: o.unit_price ?? '', 합계: o.unit_price !== null ? o.unit_price * o.qty : '',
-    구매처: o.vendor, 주문번호: o.po_no, 도착예정: fmtDate(o.expected_date), 요청자: o.requester, 요청일: fmtDateTime(o.requested_at),
-    승인자: o.approver ?? '', 사유: o.reason, 비고: o.note,
-  })) }).catch((err) => toast(err.message, 'error')));
+  $('#o-xlsx').addEventListener('click', () => exportOrders(filtered(), { open: '주문 목록 (진행 중)', closed: '주문 목록 (완료·종료)', all: '주문 목록 (전체)' }[state.tab]).catch((err) => toast(err.message, 'error')));
   $('#o-list').addEventListener('click', async (e) => {
     const tr = e.target.closest('tr[data-id]'); if (!tr) return;
     const o = rows.find((x) => x.id === Number(tr.dataset.id));
