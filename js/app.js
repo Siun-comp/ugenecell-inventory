@@ -9,6 +9,7 @@ const ROUTES = {
   stock: { title: '재고 현황', sub: '위치별 재고 · 출고 · 이동 · 소분', icon: 'boxes', load: () => import('./pages/stock.js') },
   receive: { title: '입고', sub: '새로 들어온 물품 등록', icon: 'inbound', load: () => import('./pages/receive.js') },
   products: { title: '제품', sub: '제품별 총 재고와 최소재고', icon: 'flask', load: () => import('./pages/products.js') },
+  count: { title: '실사', sub: '위치별 재고 확인 · 차이 반영', icon: 'clipboard', load: () => import('./pages/count.js') },
   history: { title: '기록', sub: '모든 입출고 이력', icon: 'history', load: () => import('./pages/history.js') },
   orders: { title: '주문', sub: '주문 요청 · 발주 · 입고', icon: 'cart', load: () => import('./pages/orders.js') },
   alerts: { title: '경고함', sub: '유효기간 · 재고 부족 확인', icon: 'bell', load: () => import('./pages/alerts.js') },

@@ -118,6 +118,34 @@ create index if not exists audit_created_idx on public.audit_log(created_at desc
 create index if not exists audit_entity_idx on public.audit_log(entity, entity_id);
 alter table public.audit_log enable row level security;
 
+-- ---------- 실사 (재고 실사 기록, 수정·삭제 불가) ----------
+create table if not exists public.stocktakes (
+  id            bigint generated always as identity primary key,
+  location_id   bigint not null references public.locations(id),   -- 실사한 위치(하위 포함)
+  location_ids  bigint[] not null,                                  -- 실사 당시 포함된 위치 전체
+  user_id       uuid references public.profiles(id),
+  created_at    timestamptz not null default now(),
+  checked       int not null default 0,     -- 확인한 재고 줄 수
+  diffs         int not null default 0,     -- 차이 있던 줄 수
+  found         int not null default 0,     -- 목록에 없어 추가 등록한 수
+  note          text not null default ''
+);
+create table if not exists public.stocktake_items (
+  id            bigint generated always as identity primary key,
+  stocktake_id  bigint not null references public.stocktakes(id),
+  lot_id        bigint references public.lots(id),
+  location_id   bigint references public.locations(id),
+  expected      numeric,                    -- 셀 때 화면에 보인 장부 수량
+  counted       numeric,                    -- 실제 센 수량
+  delta         numeric,                    -- counted - expected
+  result        text not null,              -- 일치 / 출고 / 실사조정 / 추가 발견
+  reason        text not null default '',
+  note          text not null default ''
+);
+create index if not exists stocktake_items_idx on public.stocktake_items(stocktake_id);
+alter table public.stocktakes      enable row level security;
+alter table public.stocktake_items enable row level security;
+
 create table if not exists public.stock (
   lot_id      bigint not null references public.lots(id),
   location_id bigint not null references public.locations(id),
@@ -387,6 +415,12 @@ create trigger order_events_immutable before update or delete on public.order_ev
 drop trigger if exists audit_log_immutable on public.audit_log;
 create trigger audit_log_immutable before update or delete on public.audit_log
   for each row execute function public._tx_immutable();
+drop trigger if exists stocktakes_immutable on public.stocktakes;
+create trigger stocktakes_immutable before update or delete on public.stocktakes
+  for each row execute function public._tx_immutable();
+drop trigger if exists stocktake_items_immutable on public.stocktake_items;
+create trigger stocktake_items_immutable before update or delete on public.stocktake_items
+  for each row execute function public._tx_immutable();
 
 create or replace function public._audit(p_entity text, p_id text, p_label text, p_action text, p_detail text) returns void
 language sql security definer set search_path = public as $$
@@ -427,7 +461,8 @@ begin
     'me', to_jsonb(me),
     'locations', coalesce((select jsonb_agg(jsonb_build_object(
         'id', id, 'parent_id', parent_id, 'name', name, 'note', note,
-        'sort_order', sort_order, 'active', active, 'path', public.location_path(id))
+        'sort_order', sort_order, 'active', active, 'path', public.location_path(id),
+        'last_count', (select max(st.created_at) from public.stocktakes st where public.locations.id = any(st.location_ids)))
         order by sort_order, name) from public.locations), '[]'),
     'settings', coalesce((select jsonb_object_agg(key, value) from public.settings), '{}'),
     'categories', public._categories_json()
@@ -931,13 +966,14 @@ language plpgsql security definer set search_path = public as $$
 declare me public.profiles := public._me(); cur numeric; v_prod bigint;
 begin
   if p_new_qty is null or p_new_qty < 0 then raise exception '수량은 0 이상이어야 합니다.'; end if;
-  select coalesce((select qty from public.stock where lot_id = p_lot and location_id = p_location), 0) into cur;
+  select product_id into v_prod from public.lots where id = p_lot for update;   -- 먼저 잠금
+  if v_prod is null then raise exception '재고단위를 찾을 수 없습니다.'; end if;
+  select coalesce((select qty from public.stock where lot_id = p_lot and location_id = p_location for update), 0) into cur;
   if cur = p_new_qty then return; end if;
-  select product_id into v_prod from public.lots where id = p_lot;
   perform public._add_stock(p_lot, p_location, p_new_qty - cur);
   insert into public.transactions(user_id, type, product_id, lot_id, to_location_id, qty, note)
   values (me.id, '실사조정', v_prod, p_lot, p_location, p_new_qty - cur,
-          cur || ' → ' || p_new_qty || case when coalesce(p_note,'') <> '' then ' / ' || p_note else '' end);
+          public._fmt_num(cur) || ' → ' || public._fmt_num(p_new_qty) || case when coalesce(p_note,'') <> '' then ' / ' || p_note else '' end);
   perform public._refresh_acks(v_prod);
 end $$;
 
@@ -1297,6 +1333,96 @@ begin
                'detail', a.detail, 'user_name', (select name from public.profiles where id = a.user_id)) order by a.id)
              from public.audit_log a where a.entity = 'Lot' and a.entity_id = any(select x::text from unnest(fam) x)), '[]')
   );
+end $$;
+
+-- ---------- 실사 ----------------------------------------------------
+-- p = { location_id, note,
+--       items: [{ lot_id, location_id, expected, counted, reason, note }],      ← 확인한 줄만 (미확인은 보내지 않음)
+--       found: [{ product_id, lot_no, expiry_date, status, qty, location_id, note }] }   ← 목록에 없던 물품
+-- 반영 원칙: 셀 때 본 차이(counted - expected)만큼 현재 수량에 적용 → 실사 도중의 다른 출고를 덮어쓰지 않음
+--   사유 '미기록 사용'(줄어든 경우) → 출고(용도 '실사 확인'), 그 밖 → 실사 조정
+create or replace function public.submit_stocktake(p jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare me public.profiles := public._me(); v_loc bigint := (p->>'location_id')::bigint; v_ids bigint[]; v_st bigint;
+        it jsonb; v_lot bigint; v_iloc bigint; v_exp numeric; v_cnt numeric; v_delta numeric; cur numeric; v_reason text; v_note text;
+        v_result text; n_checked int := 0; n_diff int := 0; n_found int := 0; n_out int := 0; n_adj int := 0; v_tag text;
+begin
+  if v_loc is null or not exists (select 1 from public.locations where id = v_loc) then raise exception '실사할 위치를 고르세요.'; end if;
+  select array_agg(x) into v_ids from public._loc_descendants(v_loc) x;
+  -- 요약(확인·차이·발견 수)은 입력으로 미리 계산해 한 번에 기록 (이후 수정 불가)
+  insert into public.stocktakes(location_id, location_ids, user_id, note, checked, diffs, found)
+  values (v_loc, v_ids, me.id, coalesce(p->>'note',''),
+          jsonb_array_length(coalesce(p->'items','[]')),
+          (select count(*) from jsonb_array_elements(coalesce(p->'items','[]')) x where (x->>'counted')::numeric <> (x->>'expected')::numeric),
+          jsonb_array_length(coalesce(p->'found','[]')))
+  returning id into v_st;
+  v_tag := '실사 #' || v_st;
+
+  for it in select * from jsonb_array_elements(coalesce(p->'items', '[]')) loop
+    v_lot := (it->>'lot_id')::bigint; v_iloc := (it->>'location_id')::bigint;
+    v_exp := (it->>'expected')::numeric; v_cnt := (it->>'counted')::numeric;
+    v_reason := trim(coalesce(it->>'reason','')); v_note := trim(coalesce(it->>'note',''));
+    if not (v_iloc = any(v_ids)) then raise exception '실사 범위 밖의 위치가 포함되어 있습니다.'; end if;
+    if v_cnt is null or v_cnt < 0 then raise exception '실제 수량은 0 이상이어야 합니다.'; end if;
+    n_checked := n_checked + 1;
+    v_delta := v_cnt - v_exp;
+    if v_delta = 0 then
+      v_result := '일치';
+    else
+      n_diff := n_diff + 1;
+      if v_reason = '' then raise exception '차이가 있는 항목은 사유를 고르세요.'; end if;
+      perform 1 from public.lots where id = v_lot for update;
+      select coalesce((select qty from public.stock where lot_id = v_lot and location_id = v_iloc for update), 0) into cur;
+      if v_reason = '미기록 사용' and v_delta < 0 and least(-v_delta, cur) > 0 then
+        perform public.consume(v_lot, v_iloc, least(-v_delta, cur), v_tag || coalesce(' / ' || nullif(v_note,''), ''), '출고', '실사 확인');
+        v_result := '출고'; n_out := n_out + 1;
+      else
+        perform public.adjust_stock(v_lot, v_iloc, greatest(cur + v_delta, 0), v_tag || ' · ' || v_reason || coalesce(' / ' || nullif(v_note,''), ''));
+        v_result := '실사조정'; n_adj := n_adj + 1;
+      end if;
+    end if;
+    insert into public.stocktake_items(stocktake_id, lot_id, location_id, expected, counted, delta, result, reason, note)
+    values (v_st, v_lot, v_iloc, v_exp, v_cnt, v_delta, v_result, case when v_delta = 0 then '' else v_reason end, v_note);
+  end loop;
+
+  for it in select * from jsonb_array_elements(coalesce(p->'found', '[]')) loop
+    v_iloc := (it->>'location_id')::bigint;
+    if not (v_iloc = any(v_ids)) then raise exception '실사 범위 밖의 위치가 포함되어 있습니다.'; end if;
+    v_lot := public.receive(jsonb_build_object('product_id', it->>'product_id', 'lot_no', it->>'lot_no', 'expiry_date', it->>'expiry_date',
+               'status', coalesce(nullif(it->>'status',''), '미개봉'), 'location_id', v_iloc, 'qty', it->>'qty',
+               'note', v_tag || ' 발견' || coalesce(' / ' || nullif(trim(coalesce(it->>'note','')),''), '')));
+    insert into public.stocktake_items(stocktake_id, lot_id, location_id, expected, counted, delta, result, reason, note)
+    values (v_st, v_lot, v_iloc, 0, (it->>'qty')::numeric, (it->>'qty')::numeric, '추가 발견', '', coalesce(it->>'note',''));
+    n_found := n_found + 1;
+  end loop;
+
+  return jsonb_build_object('id', v_st, 'checked', n_checked, 'diffs', n_diff, 'found', n_found, 'consumed', n_out, 'adjusted', n_adj);
+end $$;
+
+create or replace function public.list_stocktakes(p_limit int default 100) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+begin
+  perform public._me();
+  return coalesce((select jsonb_agg(jsonb_build_object('id', s.id, 'created_at', s.created_at, 'location_id', s.location_id,
+      'location', public.location_path(s.location_id), 'checked', s.checked, 'diffs', s.diffs, 'found', s.found, 'note', s.note,
+      'user_name', (select name from public.profiles where id = s.user_id)) order by s.id desc)
+    from (select * from public.stocktakes order by id desc limit greatest(1, least(coalesce(p_limit, 100), 1000))) s), '[]');
+end $$;
+
+create or replace function public.get_stocktake(p_id bigint) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+begin
+  perform public._me();
+  return (select jsonb_build_object('id', s.id, 'created_at', s.created_at, 'location', public.location_path(s.location_id),
+      'checked', s.checked, 'diffs', s.diffs, 'found', s.found, 'note', s.note,
+      'user_name', (select name from public.profiles where id = s.user_id),
+      'items', coalesce((select jsonb_agg(jsonb_build_object('lot_id', i.lot_id, 'location', public.location_path(i.location_id),
+                 'expected', i.expected, 'counted', i.counted, 'delta', i.delta, 'result', i.result, 'reason', i.reason, 'note', i.note,
+                 'lot_no', l.lot_no, 'unit', l.unit, 'product', pr.name, 'company', pr.company, 'cat_no', pr.cat_no)
+               order by (i.delta = 0), i.id)
+               from public.stocktake_items i left join public.lots l on l.id = i.lot_id left join public.products pr on pr.id = l.product_id
+               where i.stocktake_id = s.id), '[]'))
+    from public.stocktakes s where s.id = p_id);
 end $$;
 
 -- ---------- 분류 관리 (관리자) ---------------------------------------
