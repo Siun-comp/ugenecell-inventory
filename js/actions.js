@@ -20,7 +20,7 @@ const qtyField = (r, label = '수량', value = '') => `
   </label>`;
 const noteField = `<label>비고<input name="note" maxlength="200"></label>`;
 // 출고 용도/프로젝트: 최근 값 자동 제안 (datalist#purpose-list)
-const purposeField = `<label>용도 / 프로젝트 <small class="muted">(선택 · 나중에 용도별 사용량 확인)</small><input name="purpose" maxlength="100" list="purpose-list" placeholder="예: QC, 밸리데이션, 과제명" autocomplete="off"></label>`;
+const purposeField = `<label><span>용도 / 프로젝트 <small class="muted">(선택 · 나중에 용도별 사용량 확인)</small></span><input name="purpose" maxlength="100" list="purpose-list" placeholder="예: QC, 밸리데이션, 과제명" autocomplete="off"></label>`;
 
 // 개별 출고 시 FEFO 위반/만료/보류 경고
 async function fefoWarning(r) {
@@ -132,7 +132,7 @@ export async function openFefoIssue(preset = {}) {
       <div class="grid2">
         <label>단위<select name="unit"></select></label>
         <label>수량 *<input name="qty" type="number" step="any" min="0" required inputmode="decimal"></label>
-        <label>위치 제한 <small class="muted">(선택)</small><select name="location">${locationOptions('', { blank: '전체 위치' })}</select></label>
+        <label><span>위치 제한 <small class="muted">(선택)</small></span><select name="location">${locationOptions('', { blank: '전체 위치' })}</select></label>
         <label>비고<input name="note" maxlength="200"></label>
       </div>
       ${purposeField}
@@ -221,17 +221,17 @@ export function productForm(p = {}) {
   return `
     <div class="grid2">
       ${categorySelects(p.category, p.subcategory)}
-      <label>단위 * <small class="muted">(최소재고 기준)</small><input name="unit" required value="${esc(p.unit || '')}" placeholder="병, kit, box, rack, tube…" list="unit-list"></label>
+      <label><span>단위 * <small class="muted">(최소재고 기준)</small></span><input name="unit" required value="${esc(p.unit || '')}" placeholder="병, kit, box, rack, tube…" list="unit-list"></label>
     </div>
     <label>제품명 *<input name="name" required value="${esc(p.name || '')}"></label>
     <div class="grid2">
-      <label>회사 * <small class="muted">(시료: 출처)</small><input name="company" required value="${esc(p.company || '')}" list="company-list"></label>
-      <label>Cat# * <small class="muted">(시료: 내부코드)</small><input name="cat_no" required value="${esc(p.cat_no || '')}"></label>
+      <label><span>회사 * <small class="muted">(시료: 출처)</small></span><input name="company" required value="${esc(p.company || '')}" list="company-list"></label>
+      <label><span>Cat# * <small class="muted">(시료: 내부코드)</small></span><input name="cat_no" required value="${esc(p.cat_no || '')}"></label>
       <label>규격/농도/용량<input name="spec" value="${esc(p.spec || '')}" placeholder="예: 5 mL, 10 µM, 96/rack"></label>
-      <label>최소재고 <small class="muted">(이하 시 경고, 0=사용안함)</small><input name="min_stock" type="number" step="any" min="0" value="${p.min_stock ?? 0}"></label>
+      <label><span>최소재고 <small class="muted">(이하 시 경고, 0=사용안함)</small></span><input name="min_stock" type="number" step="any" min="0" value="${p.min_stock ?? 0}"></label>
       <label>CAS No.<input name="cas_no" value="${esc(p.cas_no || '')}"></label>
       <label>유해성<input name="hazard" value="${esc(p.hazard || '')}" placeholder="인화성, 독성 등"></label>
-      <label>바코드 GTIN <small class="muted">(제조사 라벨의 제품코드)</small>
+      <label><span>바코드 GTIN <small class="muted">(제조사 라벨의 제품코드)</small></span>
         <div class="row"><input name="gtin" value="${esc(p.gtin || '')}" inputmode="numeric" placeholder="찍거나 숫자 입력">
           <button type="button" class="btn icon-only" data-gtin-scan title="카메라로 바코드 찍기">${icon('camera', 18)}</button>
           <button type="button" class="btn" data-gs1 title="GS1 공식 조회(제조사·제품 확인)">GS1</button></div></label>

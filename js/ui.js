@@ -189,7 +189,7 @@ export function categorySelects(cat, sub, { catName = 'category', subName = 'sub
   const current = cat || cats[0];
   return `
     <label>분류 ${required ? '*' : ''}<select name="${catName}" ${required ? 'required' : ''}>${cats.map((c) => `<option ${c === current ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
-    <label>세부분류 <small class="muted">(선택)</small><select name="${subName}">${subOptions(current, sub)}</select></label>`;
+    <label><span>세부분류 <small class="muted">(선택)</small></span><select name="${subName}">${subOptions(current, sub)}</select></label>`;
 }
 function subOptions(cat, sub) {
   const subs = subNames(cat);

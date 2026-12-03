@@ -96,7 +96,7 @@ async function receiveOrder(o) {
       <div class="summary"><b>${esc(o.item_name)}</b> <span class="muted">${esc(o.company)} · ${esc(o.cat_no)}</span><br>
         주문 ${fmtQty(o.qty)} ${esc(o.unit)} · 입고됨 ${fmtQty(o.received_qty)} · <b>남은 수량 ${fmtQty(remain)}</b>
         ${o.product_id ? '' : '<br><span class="muted small">미등록 품목 → 입고 시 제품으로 자동 등록됩니다.</span>'}</div>
-      <label>바코드 <small class="muted">(제조사 라벨을 스캔하면 Lot·유효기간 자동 입력)</small>
+      <label><span>바코드 <small class="muted">(제조사 라벨을 스캔하면 Lot·유효기간 자동 입력)</small></span>
         <div class="row"><input name="barcode" placeholder="스캐너로 찍거나 카메라 버튼" autocomplete="off">${scanButton()}</div></label>
       <div class="grid2">
         <label>Lot<input name="lot_no"></label>

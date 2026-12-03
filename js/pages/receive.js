@@ -20,7 +20,7 @@ export async function render(root) {
     <div class="cols">
       <section class="card">
         <form id="recv-form" class="form" autocomplete="off" novalidate>
-          <label>${icon('barcode', 16)} 제조사 바코드 <small class="muted">(카메라 또는 USB 스캐너)</small>
+          <label><span>${icon('barcode', 16)} 제조사 바코드 <small class="muted">(카메라 또는 USB 스캐너)</small></span>
             <div class="row"><input name="barcode" placeholder="스캔하면 제품이 자동 선택됩니다">${scanButton()}</div>
           </label>
           <div id="gtin-link" hidden></div>
@@ -38,8 +38,8 @@ export async function render(root) {
             <div class="grid2">
               <label>제품명 *<input name="n_name"></label>
               <label>단위 *<input name="n_unit" list="unit-list" placeholder="병, kit, box…"></label>
-              <label>회사 * <small class="muted">(시료: 출처)</small><input name="n_company" list="company-list"></label>
-              <label>Cat# * <small class="muted">(시료: 내부코드)</small><input name="n_cat_no">
+              <label><span>회사 * <small class="muted">(시료: 출처)</small></span><input name="n_company" list="company-list"></label>
+              <label><span>Cat# * <small class="muted">(시료: 내부코드)</small></span><input name="n_cat_no">
                 <span class="check-inline"><input type="checkbox" name="n_nocat" id="n-nocat"> <label for="n-nocat">Cat# 없음 (자동 코드)</label></span></label>
               ${categorySelects('', '', { catName: 'n_category', subName: 'n_subcategory' })}
               <label>규격/용량<input name="n_spec" placeholder="예: 5 mL, 96/rack"></label>
