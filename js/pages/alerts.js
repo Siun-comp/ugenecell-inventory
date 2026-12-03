@@ -30,6 +30,8 @@ export async function render(root) {
   const load = async () => { alerts = await refreshAlertBadge(); draw(); };
 
   const draw = () => {
+    const body = $('#a-body');
+    if (!body) return; // 다른 화면으로 이동한 뒤 늦게 도착한 갱신
     const html = Object.entries(KINDS).map(([kind, k]) => {
       const all = alerts.filter((a) => a.kind === kind);
       const list = all.filter((a) => !state.unackedOnly || !a.ack);
@@ -40,8 +42,8 @@ export async function render(root) {
         ${list.length ? `<ul class="alert-list">${list.map((a) => item(a, k)).join('')}</ul>` : '<p class="muted small">해당 없음</p>'}
       </div>`;
     }).join('');
-    $('#a-body').innerHTML = html;
-    $('#a-body').classList.remove('muted');
+    body.innerHTML = html;
+    body.classList.remove('muted');
   };
 
   const item = (a) => `
