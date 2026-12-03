@@ -1,0 +1,127 @@
+// 관리: 사용자 승인/권한, 보관위치, 설정
+import { store, esc, $, $$, fmtDateTime, modal, toast, confirmBox, locationTree, locationOptions, refreshBootstrap, refreshAlertBadge } from '../ui.js';
+
+let tab = 'users';
+
+export async function render(root) {
+  if (store.me.role !== 'admin') { root.innerHTML = '<p class="muted">관리자만 볼 수 있습니다.</p>'; return; }
+  root.innerHTML = `
+    <div class="tabs">
+      <button data-tab="users">사용자</button><button data-tab="locations">보관위치</button><button data-tab="settings">설정</button>
+    </div>
+    <section class="card" id="adm"></section>`;
+  const show = async (t) => {
+    tab = t;
+    $$('.tabs button').forEach((b) => b.classList.toggle('sel', b.dataset.tab === t));
+    await ({ users, locations, settings })[t]($('#adm'));
+  };
+  $('.tabs').addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (b) show(b.dataset.tab); });
+  await show(tab);
+}
+
+async function users(el) {
+  const list = await store.api.rpc('list_users');
+  const pending = list.filter((u) => !u.active).length;
+  el.innerHTML = `
+    <h3>사용자 ${pending ? `<span class="badge orange">승인 대기 ${pending}</span>` : ''}</h3>
+    <p class="hint">새 사용자는 로그인 화면에서 직접 가입한 뒤, 여기서 <b>승인</b>해야 사용할 수 있습니다. 퇴사자 등은 '사용' 체크를 해제하세요 (기록은 보존됩니다).</p>
+    <div class="table-wrap"><table class="table">
+      <thead><tr><th>이름</th><th>이메일</th><th>권한</th><th>사용</th><th>가입일</th><th></th></tr></thead>
+      <tbody>${list.map((u) => `<tr data-id="${u.id}">
+        <td><input class="sm-input" name="name" value="${esc(u.name)}"></td>
+        <td class="small">${esc(u.email)}</td>
+        <td><select name="role"><option value="member" ${u.role === 'member' ? 'selected' : ''}>일반</option><option value="admin" ${u.role === 'admin' ? 'selected' : ''}>관리자</option></select></td>
+        <td><label class="check"><input type="checkbox" name="active" ${u.active ? 'checked' : ''}> ${u.active ? '' : '<span class="badge orange">승인 대기</span>'}</label></td>
+        <td class="small">${fmtDateTime(u.created_at)}</td>
+        <td><button class="btn sm primary" data-save>저장</button></td></tr>`).join('')}</tbody>
+    </table></div>`;
+  el.querySelector('tbody').addEventListener('click', async (e) => {
+    if (!e.target.closest('[data-save]')) return;
+    const tr = e.target.closest('tr');
+    try {
+      await store.api.rpc('update_user', {
+        p_id: tr.dataset.id, p_role: tr.querySelector('[name=role]').value,
+        p_active: tr.querySelector('[name=active]').checked, p_name: tr.querySelector('[name=name]').value,
+      });
+      toast('저장했습니다.');
+      await refreshBootstrap();
+      users(el);
+    } catch (err) { toast(err.message, 'error'); }
+  });
+}
+
+async function locations(el) {
+  await refreshBootstrap();
+  const tree = locationTree(true);
+  el.innerHTML = `
+    <div class="row-between"><h3>보관위치</h3><button class="btn primary" data-add="">+ 최상위 위치 추가</button></div>
+    <p class="hint">예: 냉동고 -20℃ > 2칸 > 박스 A 처럼 계층으로 만들 수 있습니다. 재고가 남은 위치는 삭제할 수 없고, 기록이 있는 위치는 숨김 처리됩니다.</p>
+    <ul class="loc-admin">${tree.map((l) => `
+      <li style="padding-left:${l.depth * 22}px" class="${l.active ? '' : 'inactive'}">
+        <span class="grow">${l.depth ? '└ ' : ''}<b>${esc(l.name)}</b> ${l.note ? `<span class="muted small">${esc(l.note)}</span>` : ''} ${l.active ? '' : '<span class="badge gray">숨김</span>'}</span>
+        <button class="btn sm" data-add="${l.id}">+ 하위</button>
+        <button class="btn sm" data-edit="${l.id}">수정</button>
+        ${l.active ? `<button class="btn sm danger-outline" data-del="${l.id}">삭제</button>` : `<button class="btn sm" data-restore="${l.id}">복원</button>`}
+      </li>`).join('') || '<li class="muted">위치가 없습니다.</li>'}</ul>`;
+
+  const form = (l = {}) => `
+    <label>이름 *<input name="name" required value="${esc(l.name || '')}" placeholder="예: 냉동고 -20℃, 2칸, 박스 A"></label>
+    <label>상위 위치<select name="parent_id">${locationOptions(l.parent_id ?? '', { blank: '(최상위)' })}</select></label>
+    <div class="grid2">
+      <label>정렬 순서<input name="sort_order" type="number" value="${l.sort_order ?? 0}"></label>
+      <label>메모<input name="note" value="${esc(l.note || '')}" placeholder="온도, 담당자 등"></label>
+    </div>`;
+  const save = (title, l) => modal({ title, submitLabel: '저장', body: form(l),
+    onSubmit: (f, d) => store.api.rpc('save_location', { p: { ...d, id: l.id ?? null, sort_order: Number(d.sort_order || 0) } }) });
+
+  el.onclick = async (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    const byId = (id) => store.locations.find((x) => x.id === Number(id));
+    let done;
+    try {
+      if (b.dataset.add !== undefined) done = await save('위치 추가', { parent_id: b.dataset.add ? Number(b.dataset.add) : null });
+      else if (b.dataset.edit) done = await save('위치 수정', byId(b.dataset.edit));
+      else if (b.dataset.restore) done = await store.api.rpc('save_location', { p: { ...byId(b.dataset.restore), active: true } });
+      else if (b.dataset.del) {
+        const l = byId(b.dataset.del);
+        if (await confirmBox('위치 삭제', `<b>${esc(l.path)}</b> 위치를 삭제할까요?`, { danger: true, label: '삭제' })) {
+          const r = await store.api.rpc('delete_location', { p_id: l.id });
+          toast(r === 'hidden' ? '기록이 있어 숨김 처리했습니다.' : '삭제했습니다.');
+          done = true;
+        }
+      }
+    } catch (err) { toast(err.message, 'error'); }
+    if (done !== undefined) locations(el);
+  };
+}
+
+async function settings(el) {
+  el.innerHTML = `
+    <h3>설정</h3>
+    <form class="form narrow" id="set-form">
+      <label>유효기간 임박 경고 기준 (일)<input name="warn" type="number" min="1" max="730" value="${store.settings.expiry_warn_days ?? 30}" required></label>
+      <div class="form-actions"><button class="btn primary">저장</button></div>
+    </form>
+    <h3 style="margin-top:28px">장부 대조</h3>
+    <p class="hint">모든 입출고 기록을 처음부터 다시 합산해 현재 재고와 일치하는지 검사합니다. 정상이라면 항상 '일치'가 나와야 합니다.</p>
+    <button class="btn" id="ledger-btn">장부 대조 실행</button>
+    <div id="ledger-out" style="margin-top:10px"></div>`;
+  $('#ledger-btn').addEventListener('click', async () => {
+    const out = $('#ledger-out');
+    out.innerHTML = '<div class="loading"><span class="spinner"></span>검사 중…</div>';
+    try {
+      const r = await store.api.rpc('ledger_check');
+      out.innerHTML = r.ok
+        ? `<p class="ok-box">✔ 일치 — ${r.checked}개 재고 위치 모두 기록 합계와 같습니다.</p>`
+        : `<p class="form-error">불일치 ${r.mismatches.length}건</p><ul class="list small">${r.mismatches.map((m) => `<li>재고단위 #${m.lot_id} · ${esc(m.location ?? '-')} · 기록 합계 ${m.ledger_qty} / 현재 ${m.stock_qty}</li>`).join('')}</ul>`;
+    } catch (err) { out.innerHTML = `<p class="form-error">${esc(err.message)}</p>`; }
+  });
+  $('#set-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      await store.api.rpc('set_setting', { p_key: 'expiry_warn_days', p_value: Number(e.target.warn.value) });
+      await refreshBootstrap(); refreshAlertBadge();
+      toast('저장했습니다.');
+    } catch (err) { toast(err.message, 'error'); }
+  });
+}

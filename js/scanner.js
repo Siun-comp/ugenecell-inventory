@@ -1,0 +1,155 @@
+// 제조사 바코드(GS1) 스캔: 휴대폰 카메라 또는 USB 바코드 스캐너(키보드 입력)
+// GS1 DataMatrix / GS1-128 에서 (01) GTIN, (17) 유효기간, (10) Lot, (21) 일련번호를 읽음
+import { esc, modal, toast } from './ui.js';
+import { icon } from './icons.js';
+
+const POLYFILL = 'https://cdn.jsdelivr.net/npm/barcode-detector@3.2.4/ponyfill/+esm';
+const FORMATS = ['data_matrix', 'qr_code', 'code_128', 'ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_39', 'itf'];
+const GS = '\x1d';
+
+// 고정 길이 AI (GS1 일반 규격)
+const FIXED = { '00': 18, '01': 14, '02': 14, 11: 6, 12: 6, 13: 6, 15: 6, 16: 6, 17: 6, 20: 2 };
+const VARIABLE = ['10', '21', '22', '240', '241', '30', '37', '90', '91', '92', '93', '94', '95', '96', '97', '98', '99'];
+
+function yymmdd(s) {
+  if (!/^\d{6}$/.test(s)) return '';
+  const yy = +s.slice(0, 2), mm = +s.slice(2, 4); let dd = +s.slice(4, 6);
+  if (mm < 1 || mm > 12) return '';
+  const year = yy >= 51 ? 1900 + yy : 2000 + yy; // GS1: 현재 기준 ±50년 (단순화)
+  if (dd === 0) dd = new Date(year, mm, 0).getDate(); // 일자 00 = 그 달 말일
+  const p = (n) => String(n).padStart(2, '0');
+  return `${year}-${p(mm)}-${p(dd)}`;
+}
+
+export function parseBarcode(input) {
+  let raw = String(input || '').trim();
+  const res = { raw, gs1: false, gtin: '', lot: '', expiry: '', serial: '', ai: {} };
+  if (!raw) return res;
+  raw = raw.replace(/^\](d2|C1|Q3|e0|J1)/, '').replace(/^\x1d/, '');
+
+  if (/^\(\d{2,4}\)/.test(raw)) {
+    // 사람이 읽는 형식: (01)04049...(17)270331(10)ABC
+    for (const m of raw.matchAll(/\((\d{2,4})\)([^(]*)/g)) res.ai[m[1]] = m[2].trim();
+  } else if (/^(01|02|00)\d/.test(raw) && raw.length >= 16) {
+    let i = 0;
+    while (i < raw.length) {
+      let ai = raw.slice(i, i + 2);
+      if (!(ai in FIXED) && !VARIABLE.includes(ai)) {
+        const ai3 = raw.slice(i, i + 3);
+        if (VARIABLE.includes(ai3)) ai = ai3; else break;
+      }
+      i += ai.length;
+      if (ai in FIXED) { res.ai[ai] = raw.slice(i, i + FIXED[ai]); i += FIXED[ai]; }
+      else {
+        let end = raw.indexOf(GS, i); if (end < 0) end = raw.length;
+        res.ai[ai] = raw.slice(i, end); i = end + 1;
+      }
+      if (raw[i] === GS) i++;
+    }
+  }
+  if (res.ai['01'] || res.ai['02']) {
+    res.gs1 = true;
+    res.gtin = (res.ai['01'] || res.ai['02']).replace(/\D/g, '').padStart(14, '0');
+    res.lot = (res.ai['10'] || '').replace(new RegExp(GS, 'g'), '');
+    res.expiry = yymmdd(res.ai['17'] || '');
+    res.serial = res.ai['21'] || '';
+  } else if (/^\d{8}$|^\d{12,14}$/.test(raw)) {
+    res.gtin = raw.padStart(14, '0'); // EAN/UPC 단독
+  }
+  return res;
+}
+
+export function describe(r) {
+  if (!r.raw) return '';
+  const parts = [];
+  if (r.gtin) parts.push(`GTIN ${r.gtin}`);
+  if (r.lot) parts.push(`Lot ${r.lot}`);
+  if (r.expiry) parts.push(`유효기간 ${r.expiry}`);
+  if (r.serial) parts.push(`S/N ${r.serial}`);
+  return parts.length ? parts.join(' · ') : `코드 ${r.raw}`;
+}
+
+let Detector;
+async function getDetector() {
+  if (!Detector) {
+    if ('BarcodeDetector' in window) {
+      const supported = await window.BarcodeDetector.getSupportedFormats().catch(() => []);
+      if (supported.includes('data_matrix')) Detector = window.BarcodeDetector;
+    }
+    if (!Detector) Detector = (await import(POLYFILL)).BarcodeDetector;
+  }
+  return new Detector({ formats: FORMATS });
+}
+
+// 카메라 스캔 창. 결과 문자열 또는 undefined 반환
+export async function scanWithCamera() {
+  if (!navigator.mediaDevices?.getUserMedia) {
+    toast('이 브라우저에서는 카메라를 쓸 수 없습니다. (HTTPS 주소에서 열어야 합니다)', 'error');
+    return undefined;
+  }
+  let stream, timer, stopped = false, detector, found;
+  const stop = () => { stopped = true; clearTimeout(timer); stream?.getTracks().forEach((t) => t.stop()); };
+  await modal({
+    title: '바코드 스캔', cancelLabel: '닫기',
+    body: `<div class="scan-box"><video playsinline muted></video><div class="scan-frame"></div></div>
+      <p class="hint center" id="scan-msg">카메라 준비 중… 라벨의 2D 바코드(DataMatrix)를 네모 안에 맞춰 주세요.</p>`,
+    onOpen: async (dlg) => {
+      const video = dlg.querySelector('video');
+      const msg = dlg.querySelector('#scan-msg');
+      dlg.addEventListener('close', stop);
+      try {
+        [stream, detector] = await Promise.all([
+          navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false }),
+          getDetector(),
+        ]);
+        if (stopped) return stop();
+        video.srcObject = stream; await video.play();
+        msg.textContent = '라벨의 바코드를 네모 안에 맞춰 주세요. 작은 2D 코드는 10~15cm 거리에서 잘 읽힙니다.';
+        const tick = async () => {
+          if (stopped) return;
+          try {
+            const codes = await detector.detect(video);
+            if (codes.length) {
+              const best = codes.find((c) => c.format === 'data_matrix') || codes[0];
+              navigator.vibrate?.(80);
+              found = best.rawValue;
+              stop(); dlg.close();
+              return;
+            }
+          } catch { /* 프레임 준비 전 */ }
+          timer = setTimeout(tick, 180);
+        };
+        tick();
+      } catch (e) {
+        msg.innerHTML = `<span class="low">카메라를 열 수 없습니다: ${esc(e.message || e.name)}</span><br>브라우저의 카메라 권한을 허용했는지 확인하세요.`;
+      }
+    },
+  });
+  stop();
+  return found;
+}
+
+// 모달/폼 안의 [name=barcode] 입력칸 + [data-scan] 버튼 연결
+export function scanButton() {
+  return `<button type="button" class="btn" data-scan title="카메라로 스캔">${icon('camera', 18)}<span class="hide-sm">스캔</span></button>`;
+}
+export function attachScan(root, { onResult, input = 'barcode' }) {
+  const el = root.querySelector(`[name=${input}]`);
+  const info = document.createElement('div');
+  info.className = 'scan-info';
+  el.closest('label')?.after(info);
+  const handle = (raw) => {
+    const r = parseBarcode(raw);
+    if (!r.raw) return;
+    el.value = r.raw.replace(new RegExp(GS, 'g'), '␝');
+    info.innerHTML = `${icon('check', 14)} ${esc(describe(r))}`;
+    onResult(r, info);
+  };
+  el.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); handle(el.value.replace(/␝/g, GS)); } });
+  el.addEventListener('change', () => handle(el.value.replace(/␝/g, GS)));
+  root.querySelector('[data-scan]')?.addEventListener('click', async () => {
+    const raw = await scanWithCamera();
+    if (raw) handle(raw);
+  });
+  return { handle };
+}

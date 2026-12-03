@@ -1,0 +1,213 @@
+// 재고 작업 대화상자 (출고/이동/소분/상태변경/실사/폐기) 및 제품 등록/수정
+import { store, esc, fmtQty, modal, toast, locationOptions, locationPath, options, CATEGORIES, STATUSES, statusBadge, fmtDate, daysUntil, debounce } from './ui.js';
+import { icon } from './icons.js';
+
+const api = () => store.api;
+
+function rowSummary(r) {
+  return `<div class="summary">
+    <div><b>${esc(r.name)}</b> <span class="muted">${esc(r.company)} · ${esc(r.cat_no)}</span></div>
+    <div>Lot <b>${esc(r.lot_no || '-')}</b> · 유효기간 ${esc(fmtDate(r.expiry_date) || '-')} · ${statusBadge(r.status)}</div>
+    <div>위치 <b>${esc(locationPath(r.location_id))}</b> · 현재 <b>${fmtQty(r.qty)} ${esc(r.unit)}</b></div>
+  </div>`;
+}
+const qtyField = (r, label = '수량', value = '') => `
+  <label>${label} (${esc(r.unit)})
+    <input name="qty" type="number" step="any" min="0" max="${r.qty}" required value="${value}" inputmode="decimal">
+  </label>`;
+const noteField = `<label>비고<input name="note" maxlength="200" placeholder="용도, 실험명 등"></label>`;
+
+// 개별 출고 시 FEFO 위반/만료/보류 경고
+async function fefoWarning(r) {
+  const notes = [];
+  const d = daysUntil(r.expiry_date);
+  if (d !== null && d < 0) notes.push(`이 Lot은 유효기간이 <b>${-d}일 지났습니다</b>.`);
+  if (['보류', '폐기대기'].includes(r.status)) notes.push(`이 재고는 <b>${esc(r.status)}</b> 상태입니다.`);
+  try {
+    const plan = await api().rpc('fefo_plan', { p_product: r.product_id, p_unit: r.unit });
+    const first = plan.allocations[0];
+    if (first && first.lot_id !== r.lot_id && first.expiry_date &&
+        (!r.expiry_date || first.expiry_date < fmtDate(r.expiry_date))) {
+      notes.push(`유효기간이 더 빠른 재고가 있습니다: Lot <b>${esc(first.lot_no || '-')}</b> · ${esc(fmtDate(first.expiry_date))} · ${esc(first.location_path)} (${fmtQty(first.available)} ${esc(first.unit)}). 선입선출(FEFO)을 권장합니다.`);
+    }
+  } catch { /* 경고 조회 실패는 무시 */ }
+  return notes.length ? `<div class="warn-box">${icon('alert', 16)}<div>${notes.join('<br>')}</div></div>` : '';
+}
+
+export const ACTIONS = {
+  consume: { label: '출고(사용)', run: async (r) => modal({
+    title: '출고(사용)', submitLabel: '출고',
+    body: rowSummary(r) + await fefoWarning(r) + qtyField(r, '사용 수량') + noteField,
+    onSubmit: (f, d) => api().rpc('consume', { p_lot: r.lot_id, p_location: r.location_id, p_qty: Number(d.qty), p_note: d.note, p_type: '출고' }),
+  }) },
+  move: { label: '위치 이동', run: (r, toId) => modal({
+    title: '위치 이동', submitLabel: '이동',
+    body: rowSummary(r) + `
+      <label>이동할 위치<select name="to" required>${locationOptions(toId, { blank: '선택하세요' })}</select></label>
+      ${qtyField(r, '이동 수량', r.qty)}${noteField}`,
+    onSubmit: (f, d) => api().rpc('move_stock', { p_lot: r.lot_id, p_from: r.location_id, p_to: Number(d.to), p_qty: Number(d.qty), p_note: d.note }),
+  }) },
+  aliquot: { label: '소분', run: (r, toId) => modal({
+    title: '소분', submitLabel: '소분',
+    body: rowSummary(r) + `
+      <p class="hint">원본에서 꺼낸 양을 새 단위로 나눠 보관합니다. 예: 1 병 → 50 tube. Lot·유효기간은 원본을 따릅니다.</p>
+      <div class="grid2">
+        ${qtyField(r, '원본에서 꺼낼 수량', 1)}
+        <label>보관할 위치<select name="to" required>${locationOptions(toId ?? r.location_id)}</select></label>
+        <label>나눈 개수<input name="count" type="number" step="any" min="0" required inputmode="decimal"></label>
+        <label>소분 단위<input name="unit" required value="tube" list="unit-list"></label>
+      </div>${noteField}`,
+    onSubmit: (f, d) => api().rpc('aliquot', { p_lot: r.lot_id, p_from: r.location_id, p_src_qty: Number(d.qty), p_to: Number(d.to),
+      p_count: Number(d.count), p_unit: d.unit, p_note: d.note }),
+  }) },
+  status: { label: '관리상태 변경', run: (r) => modal({
+    title: '관리상태 변경', submitLabel: '변경',
+    body: rowSummary(r) + `
+      <p class="hint">일부만 바꾸면 별도 재고단위로 나뉘어 관리됩니다. (예: 미개봉 5개 중 1개 개봉)</p>
+      <div class="grid2">
+        <label>새 상태<select name="status" required>${options(STATUSES.filter((s) => s !== r.status), '', '선택하세요')}</select></label>
+        ${qtyField(r, '대상 수량', r.qty)}
+      </div>${noteField}`,
+    onSubmit: (f, d) => api().rpc('change_status', { p_lot: r.lot_id, p_location: r.location_id, p_qty: Number(d.qty), p_status: d.status, p_note: d.note }),
+  }) },
+  adjust: { label: '실사 조정', run: (r) => modal({
+    title: '실사 조정 (실제 수량 입력)', submitLabel: '저장',
+    body: rowSummary(r) + `
+      <label>실제 수량 (${esc(r.unit)})<input name="qty" type="number" step="any" min="0" required value="${r.qty}" inputmode="decimal"></label>
+      <label>사유<input name="note" maxlength="200" placeholder="재고 실사, 파손 등"></label>`,
+    onSubmit: (f, d) => api().rpc('adjust_stock', { p_lot: r.lot_id, p_location: r.location_id, p_new_qty: Number(d.qty), p_note: d.note }),
+  }) },
+  discard: { label: '폐기', run: (r) => modal({
+    title: '폐기', submitLabel: '폐기', danger: true,
+    body: rowSummary(r) + qtyField(r, '폐기 수량', r.qty) + `<label>사유<input name="note" maxlength="200" placeholder="유효기간 만료, 오염 등"></label>`,
+    onSubmit: (f, d) => api().rpc('consume', { p_lot: r.lot_id, p_location: r.location_id, p_qty: Number(d.qty), p_note: d.note, p_type: '폐기' }),
+  }) },
+  editLot: { label: 'Lot 정보 수정', run: (r) => modal({
+    title: 'Lot 정보 수정', submitLabel: '저장',
+    body: rowSummary(r) + `
+      <p class="hint">이 재고단위의 모든 위치에 함께 적용됩니다.</p>
+      <div class="grid2">
+        <label>Lot<input name="lot_no" value="${esc(r.lot_no)}"></label>
+        <label>유효기간<input name="expiry_date" type="date" value="${esc(fmtDate(r.expiry_date))}"></label>
+      </div>
+      <label>Lot 비고<input name="note" value="${esc(r.lot_note)}"></label>`,
+    onSubmit: (f, d) => api().rpc('update_lot', { p: { id: r.lot_id, lot_no: d.lot_no, expiry_date: d.expiry_date, note: d.note } }),
+  }) },
+};
+
+export async function runAction(key, row, toId) {
+  const ok = await ACTIONS[key].run(row, toId);
+  if (ok !== undefined) toast(`${ACTIONS[key].label} 완료`);
+  return ok !== undefined;
+}
+
+export function actionSelect() {
+  return `<select class="action-select" aria-label="작업">
+    <option value="">작업 ▾</option>
+    ${Object.entries(ACTIONS).map(([k, a]) => `<option value="${k}">${a.label}</option>`).join('')}
+  </select>`;
+}
+
+// ---------- FEFO 출고 (제품 단위, 유효기간 빠른 순 자동 차감) ----------
+export async function openFefoIssue(preset = {}) {
+  const products = (await api().rpc('list_products')).filter((p) => p.active && p.total > 0);
+  const stock = await api().rpc('list_stock');
+  const label = (p) => `${p.name} | ${p.company} | ${p.cat_no}`;
+  let product = products.find((p) => p.id === preset.product_id) || null;
+  let plan = null;
+
+  const done = await modal({
+    title: 'FEFO 출고 (선입선출)', submitLabel: '출고', wide: true,
+    body: `
+      <p class="hint">제품과 수량만 입력하면 <b>유효기간이 빠른 재고부터</b> 자동으로 차감합니다. 같은 유효기간이면 이미 개봉한 것을 먼저 씁니다.
+        유효기간이 지난 재고와 '보류'·'폐기대기' 상태는 제외됩니다.</p>
+      <label>제품 *<input name="product" list="fefo-prod" required placeholder="제품명, 회사, Cat#로 검색" value="${product ? esc(label(product)) : ''}"></label>
+      <datalist id="fefo-prod">${products.map((p) => `<option value="${esc(label(p))}">`).join('')}</datalist>
+      <div class="grid2">
+        <label>단위<select name="unit"></select></label>
+        <label>수량 *<input name="qty" type="number" step="any" min="0" required inputmode="decimal"></label>
+        <label>위치 제한 <small class="muted">(선택)</small><select name="location">${locationOptions('', { blank: '전체 위치' })}</select></label>
+        <label>비고<input name="note" maxlength="200" placeholder="용도, 실험명 등"></label>
+      </div>
+      <div id="fefo-plan" class="fefo-plan muted small">제품과 수량을 입력하면 차감될 재고가 여기에 표시됩니다.</div>`,
+    onOpen: (dlg) => {
+      const f = dlg.querySelector('form');
+      const box = dlg.querySelector('#fefo-plan');
+      const fillUnits = () => {
+        const units = [...new Set(stock.filter((s) => product && s.product_id === product.id).map((s) => s.unit))];
+        if (product && !units.includes(product.unit)) units.unshift(product.unit);
+        f.unit.innerHTML = units.map((u) => `<option ${product && u === product.unit ? 'selected' : ''}>${esc(u)}</option>`).join('');
+      };
+      const refresh = debounce(async () => {
+        plan = null;
+        const qty = Number(f.qty.value);
+        if (!product || !(qty > 0)) { box.innerHTML = '제품과 수량을 입력하면 차감될 재고가 여기에 표시됩니다.'; return; }
+        try {
+          plan = await api().rpc('fefo_plan', { p_product: product.id, p_qty: qty, p_unit: f.unit.value, p_location: f.location.value ? Number(f.location.value) : null });
+          box.classList.remove('muted');
+          box.innerHTML = `<table class="table compact"><thead><tr><th>#</th><th>Lot</th><th>유효기간</th><th>상태</th><th>위치</th><th class="num">보유</th><th class="num">차감</th></tr></thead><tbody>
+            ${plan.allocations.map((a, i) => `<tr><td>${i + 1}</td><td>${esc(a.lot_no || '-')}</td><td>${esc(fmtDate(a.expiry_date) || '-')}</td><td>${statusBadge(a.status)}</td>
+              <td class="small">${esc(a.location_path)}</td><td class="num">${fmtQty(a.available)}</td><td class="num"><b>${fmtQty(a.take)}</b> ${esc(a.unit)}</td></tr>`).join('')
+              || '<tr><td colspan="7" class="muted center">사용 가능한 재고가 없습니다.</td></tr>'}</tbody></table>
+            ${Number(plan.shortage) > 0 ? `<p class="form-error">사용 가능한 재고가 ${fmtQty(plan.shortage)} ${esc(plan.unit)} 부족합니다.</p>` : ''}`;
+        } catch (e) { box.innerHTML = `<p class="form-error">${esc(e.message)}</p>`; }
+      }, 250);
+      f.product.addEventListener('input', () => { product = products.find((p) => label(p) === f.product.value) || null; fillUnits(); refresh(); });
+      f.unit.addEventListener('change', refresh);
+      f.qty.addEventListener('input', refresh);
+      f.location.addEventListener('change', refresh);
+      fillUnits();
+      if (product) f.qty.focus();
+    },
+    onSubmit: async (f, d) => {
+      if (!product) throw new Error('목록에서 제품을 선택하세요.');
+      const out = await api().rpc('issue_fefo', { p_product: product.id, p_qty: Number(d.qty), p_unit: d.unit,
+        p_location: d.location ? Number(d.location) : null, p_note: d.note });
+      return out;
+    },
+  });
+  if (done && Array.isArray(done)) {
+    toast(`FEFO 출고 완료: ${done.map((a) => `Lot ${a.lot_no || '-'} ${fmtQty(a.take)}${a.unit}`).join(', ')}`);
+    return true;
+  }
+  return false;
+}
+
+// ---------- 제품 등록/수정 ----------
+export function productForm(p = {}) {
+  const isAdmin = store.me?.role === 'admin';
+  return `
+    <div class="grid2">
+      <label>분류 *<select name="category" required>${options(CATEGORIES, p.category || '시약')}</select></label>
+      <label>단위 * <small class="muted">(최소재고 기준)</small><input name="unit" required value="${esc(p.unit || '')}" placeholder="병, kit, box, rack, tube…" list="unit-list"></label>
+    </div>
+    <label>제품명 *<input name="name" required value="${esc(p.name || '')}"></label>
+    <div class="grid2">
+      <label>회사 * <small class="muted">(시료: 출처)</small><input name="company" required value="${esc(p.company || '')}" list="company-list"></label>
+      <label>Cat# * <small class="muted">(시료: 내부코드)</small><input name="cat_no" required value="${esc(p.cat_no || '')}"></label>
+      <label>규격/농도/용량<input name="spec" value="${esc(p.spec || '')}" placeholder="예: 5 mL, 10 µM, 96/rack"></label>
+      <label>최소재고 <small class="muted">(이하 시 경고, 0=사용안함)</small><input name="min_stock" type="number" step="any" min="0" value="${p.min_stock ?? 0}"></label>
+      <label>CAS No.<input name="cas_no" value="${esc(p.cas_no || '')}"></label>
+      <label>유해성<input name="hazard" value="${esc(p.hazard || '')}" placeholder="인화성, 독성 등"></label>
+      <label>바코드 GTIN <small class="muted">(제조사 라벨의 (01) 14자리)</small><input name="gtin" value="${esc(p.gtin || '')}" inputmode="numeric" placeholder="입고 화면에서 스캔하면 자동 연결"></label>
+    </div>
+    <label>설명 (Description)<textarea name="description" rows="2">${esc(p.description || '')}</textarea></label>
+    <label>비고<input name="note" value="${esc(p.note || '')}"></label>
+    ${p.id && isAdmin ? `<label class="check"><input type="checkbox" name="active" ${p.active !== false ? 'checked' : ''}> 사용 중 (해제 시 목록에서 숨김)</label>` : ''}
+    <p class="hint">시료는 환자 식별정보(이름, 등록번호 등)를 절대 입력하지 마세요. 내부 코드만 사용합니다.</p>`;
+}
+
+export function openProductModal(p = {}) {
+  return modal({
+    title: p.id ? '제품 수정' : '새 제품 등록', submitLabel: '저장', wide: true,
+    body: productForm(p),
+    onSubmit: async (f, d) => {
+      const payload = { ...d, id: p.id ?? null, min_stock: d.min_stock === '' ? 0 : Number(d.min_stock) };
+      if (p.id && store.me.role === 'admin') payload.active = f.elements.active?.checked ?? true;
+      delete payload.active_raw;
+      const id = await api().rpc('save_product', { p: payload });
+      toast('제품 저장 완료');
+      return id;
+    },
+  });
+}

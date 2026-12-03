@@ -1,0 +1,108 @@
+// 제품 목록 (제품별 총 재고 / 최소재고)
+import { store, esc, $, fmtQty, fmtDateTime, options, CATEGORIES, debounce, expiryBadge, statusBadge, locationPath, modal } from '../ui.js';
+import { icon } from '../icons.js';
+import { openOrderRequest } from './orders.js';
+import { openFefoIssue, openProductModal, actionSelect, runAction } from '../actions.js';
+
+const state = { q: '', category: '', low: false, inactive: false };
+
+export async function render(root) {
+  root.innerHTML = `
+    <section class="card">
+      <div class="toolbar">
+        <input id="p-q" type="search" placeholder="제품명, 회사, Cat#, CAS 검색" value="${esc(state.q)}">
+        <select id="p-cat">${options(CATEGORIES, state.category, '전체 분류')}</select>
+        <label class="check"><input type="checkbox" id="p-low" ${state.low ? 'checked' : ''}> 부족만</label>
+        <label class="check"><input type="checkbox" id="p-inactive" ${state.inactive ? 'checked' : ''}> 미사용 포함</label>
+        <button class="btn primary" id="p-new">${icon('plus', 16)} 새 제품</button>
+      </div>
+      <div id="p-count" class="muted small"></div>
+      <div class="table-wrap"><table class="table cardify" id="p-table">
+        <thead><tr><th>분류</th><th>제품명</th><th>회사</th><th>Cat#</th><th>규격</th><th class="num">총 재고</th><th class="num">최소</th><th></th></tr></thead>
+        <tbody><tr><td colspan="8" class="muted">불러오는 중…</td></tr></tbody>
+      </table></div>
+    </section>`;
+
+  let rows = [];
+  const load = async () => { rows = await store.api.rpc('list_products'); draw(); };
+  const isLow = (p) => p.min_stock > 0 && p.total <= p.min_stock;
+  const draw = () => {
+    const q = state.q.trim().toLowerCase();
+    const list = rows.filter((p) => (state.inactive || p.active) && (!state.category || p.category === state.category) &&
+      (!state.low || isLow(p)) &&
+      (!q || [p.name, p.company, p.cat_no, p.cas_no, p.spec].some((v) => String(v || '').toLowerCase().includes(q))));
+    $('#p-count').textContent = `${list.length}개 제품`;
+    $('#p-table tbody').innerHTML = list.length ? list.map((p) => `
+      <tr data-id="${p.id}" class="clickable ${p.active ? '' : 'inactive'}">
+        <td class="hide-card"><span class="tag">${esc(p.category)}</span></td>
+        <td class="card-title"><span class="tag show-card">${esc(p.category)}</span> <b>${esc(p.name)}</b>${p.hazard ? ` <span class="badge red" title="유해성">${esc(p.hazard)}</span>` : ''}${p.active ? '' : ' <span class="badge gray">미사용</span>'}</td>
+        <td data-label="회사">${esc(p.company)}</td><td data-label="Cat#">${esc(p.cat_no)}</td><td data-label="규격" class="small">${esc(p.spec)}</td>
+        <td data-label="총 재고" class="num ${isLow(p) ? 'low' : ''}"><b>${fmtQty(p.total)}</b> ${esc(p.unit)}</td>
+        <td data-label="최소" class="num muted">${p.min_stock > 0 ? fmtQty(p.min_stock) : '-'}</td>
+        <td class="card-actions">${isLow(p) ? '<span class="badge red">부족</span>' : ''}</td>
+      </tr>`).join('') : `<tr><td colspan="8" class="muted center">제품이 없습니다.</td></tr>`;
+  };
+
+  $('#p-q').addEventListener('input', debounce((e) => { state.q = e.target.value; draw(); }));
+  $('#p-cat').addEventListener('change', (e) => { state.category = e.target.value; draw(); });
+  $('#p-low').addEventListener('change', (e) => { state.low = e.target.checked; draw(); });
+  $('#p-inactive').addEventListener('change', (e) => { state.inactive = e.target.checked; draw(); });
+  $('#p-new').addEventListener('click', async () => { if (await openProductModal()) load(); });
+  $('#p-table tbody').addEventListener('click', async (e) => {
+    const tr = e.target.closest('tr[data-id]'); if (!tr) return;
+    const p = rows.find((x) => x.id === Number(tr.dataset.id));
+    if (await showProduct(p)) load();
+  });
+
+  await load();
+}
+
+// 제품 상세: 정보 + 위치별 재고 + 최근 기록
+export async function showProduct(p) {
+  const [stock, tx] = await Promise.all([
+    store.api.rpc('list_stock'),
+    store.api.rpc('list_transactions', { p_product: p.id, p_limit: 30 }),
+  ]);
+  const mine = stock.filter((s) => s.product_id === p.id);
+  let changed = false;
+  await modal({
+    title: p.name, wide: true, cancelLabel: '닫기',
+    body: `
+      <div class="summary">
+        <span class="tag">${esc(p.category)}</span> ${esc(p.company)} · Cat# <b>${esc(p.cat_no)}</b>${p.spec ? ' · ' + esc(p.spec) : ''}<br>
+        ${p.cas_no ? `CAS ${esc(p.cas_no)} · ` : ''}${p.hazard ? `유해성 <b>${esc(p.hazard)}</b> · ` : ''}
+        총 재고 <b>${fmtQty(p.total)} ${esc(p.unit)}</b>${p.min_stock > 0 ? ` / 최소 ${fmtQty(p.min_stock)}` : ''}
+        ${p.description ? `<div class="muted">${esc(p.description)}</div>` : ''}
+        ${p.note ? `<div class="muted">비고: ${esc(p.note)}</div>` : ''}
+      </div>
+      <div class="row-between"><h4>Lot · 위치별 재고</h4><div class="row"><button type="button" class="btn sm" id="pd-order">주문 요청</button><button type="button" class="btn sm" id="pd-fefo">FEFO 출고</button><button type="button" class="btn sm" id="pd-edit">제품 정보 수정</button></div></div>
+      <div class="table-wrap"><table class="table compact" id="pd-stock">
+        <thead><tr><th>Lot</th><th>유효기간</th><th>상태</th><th>위치</th><th class="num">수량</th><th></th></tr></thead>
+        <tbody>${mine.length ? mine.map((s, i) => `<tr data-i="${i}">
+          <td>${esc(s.lot_no || '-')}${s.parent_lot_id ? ' <span class="muted small">(소분)</span>' : ''}</td><td>${expiryBadge(s.expiry_date)}</td>
+          <td>${statusBadge(s.status)}</td><td class="small">${esc(locationPath(s.location_id))}</td>
+          <td class="num"><b>${fmtQty(s.qty)}</b> ${esc(s.unit)}</td><td>${actionSelect()}</td></tr>`).join('')
+          : '<tr><td colspan="6" class="muted center">재고 없음</td></tr>'}</tbody>
+      </table></div>
+      <h4>최근 기록</h4>
+      <ul class="list small">${tx.length ? tx.map((t) => `<li><span class="badge gray">${esc(t.type)}</span> ${fmtQty(t.qty)} ${esc(t.unit)}${t.type === '소분' ? ` → ${fmtQty(t.child_qty)} ${esc(t.child_unit)}` : ''}
+        ${t.from_path ? esc(t.from_path) : ''}${t.to_path && t.to_path !== t.from_path ? ' → ' + esc(t.to_path) : ''}
+        ${t.note ? `<span class="muted">· ${esc(t.note)}</span>` : ''}<br><span class="muted">${fmtDateTime(t.created_at)} · ${esc(t.user_name)}</span></li>`).join('')
+        : '<li class="muted">기록 없음</li>'}</ul>`,
+    onOpen: (dlg) => {
+      dlg.querySelector('#pd-order').addEventListener('click', async () => { if (await openOrderRequest({ product_id: p.id })) dlg.close(); });
+      dlg.querySelector('#pd-fefo').addEventListener('click', async () => {
+        if (await openFefoIssue({ product_id: p.id })) { changed = true; dlg.close(); }
+      });
+      dlg.querySelector('#pd-edit').addEventListener('click', async () => {
+        if (await openProductModal(p)) { changed = true; dlg.close(); }
+      });
+      dlg.querySelector('#pd-stock').addEventListener('change', async (e) => {
+        if (!e.target.classList.contains('action-select')) return;
+        const key = e.target.value; e.target.value = '';
+        if (key && await runAction(key, mine[e.target.closest('tr').dataset.i])) { changed = true; dlg.close(); }
+      });
+    },
+  });
+  return changed;
+}
