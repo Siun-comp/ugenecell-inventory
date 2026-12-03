@@ -317,3 +317,74 @@ test('보안: 가입자는 누구든 승인 대기 일반 사용자로 시작, �
   await rejects(t.rpc('update_user', { p_id: t.users.admin, p_role: 'admin', p_active: false, p_name: '' }), /자기 자신/);
   await rejects(t.rpc('update_user', { p_id: t.users.admin, p_role: 'member', p_active: true, p_name: '' }), /자기 자신/);
 });
+
+test('분류: 기본 대분류·세부분류, 세부분류는 선택, 잘못된 조합 거부, 이름 변경 자동 반영', async () => {
+  const t = await setupDb();
+  const cats = await t.rpc('list_categories');
+  assert.deepEqual(cats.map((c) => c.name), ['시약', '소모품', '시료', '기타']);
+  assert.deepEqual(cats.find((c) => c.name === '시료').subs.map((s) => s.name), ['검체', '표준물질', '대조물질', '간섭물질']);
+  const p1 = await t.product({ name: 'HbA1c 표준', company: 'NIST', cat_no: 'SRM1', category: '시료', subcategory: '표준물질' });
+  const p2 = await t.product({ name: '일반 버퍼', company: 'S', cat_no: 'B1', category: '시약' }); // 세부분류 없이
+  await rejects(t.product({ name: 'x', company: 'x', cat_no: 'x', category: '시약', subcategory: '표준물질' }), /세부분류가 없습니다/);
+  await rejects(t.product({ name: 'y', company: 'y', cat_no: 'y', category: '없는분류' }), /분류가 없습니다/);
+  // 이름 변경 → 제품에 자동 반영
+  await t.rpc('save_category', { p: { old_name: '시료', name: '시험물질' } });
+  const sub = (await t.rpc('list_categories')).find((c) => c.name === '시험물질').subs.find((s) => s.name === '표준물질');
+  await t.rpc('save_subcategory', { p: { id: sub.id, name: '인증표준물질' } });
+  const prods = await t.rpc('list_products');
+  assert.deepEqual([prods.find((p) => p.id === p1).category, prods.find((p) => p.id === p1).subcategory], ['시험물질', '인증표준물질']);
+  assert.equal(prods.find((p) => p.id === p2).subcategory, null);
+  // 사용 중이면 숨김, 아니면 삭제 / 일반 사용자는 관리 불가
+  assert.equal(await t.rpc('delete_category', { p_name: '시험물질' }), 'hidden');
+  await t.rpc('save_category', { p: { name: '장비 소모품' } });
+  assert.equal(await t.rpc('delete_category', { p_name: '장비 소모품' }), 'deleted');
+  t.as('member');
+  await rejects(t.rpc('save_category', { p: { name: 'z' } }), /관리자만/);
+});
+
+test('변경 기록: 제품·Lot·위치·사용자·분류·설정 변경이 이전 → 이후로 남고 수정 불가', async () => {
+  const t = await setupDb();
+  const a = await t.loc('냉동고');
+  const pid = await t.product({ name: 'Kit', company: 'Q', cat_no: 'K1', min_stock: 1 });
+  await t.rpc('save_product', { p: { id: pid, name: 'Kit v2', company: 'Q', cat_no: 'K1', unit: '병', category: '시료', subcategory: '대조물질', min_stock: 3 } });
+  const lot = await t.rpc('receive', { p: { product_id: pid, lot_no: 'L1', expiry_date: isoDate(30), qty: 1, location_id: a } });
+  await t.rpc('update_lot', { p: { id: lot, lot_no: 'L1-A', expiry_date: isoDate(60) } });
+  await t.rpc('save_location', { p: { id: a, name: '냉동고 -20℃', parent_id: null, note: '2층' } });
+  await t.rpc('update_user', { p_id: t.users.member, p_role: 'admin', p_active: true, p_name: '연구원' });
+  await t.rpc('set_setting', { p_key: 'expiry_warn_days', p_value: 45 });
+  const log = await t.rpc('list_audit', {});
+  const find = (entity, action) => log.find((x) => x.entity === entity && x.action === action);
+  assert.match(find('제품', '등록').detail, /Q/);
+  const pe = find('제품', '수정').detail;
+  assert.match(pe, /제품명: Kit → Kit v2/); assert.match(pe, /분류: 시약 → 시료/); assert.match(pe, /세부분류: \(없음\) → 대조물질/); assert.match(pe, /최소재고: 1 → 3/);
+  assert.match(find('Lot', '수정').detail, /Lot: L1 → L1-A/);
+  assert.match(find('Lot', '수정').detail, new RegExp(`유효기간: ${isoDate(30)} → ${isoDate(60)}`));
+  assert.match(find('보관위치', '수정').detail, /이름: 냉동고 → 냉동고 -20℃/);
+  assert.match(find('사용자', '수정').detail, /권한: 일반 → 관리자/);
+  assert.match(find('설정', '수정').detail, /30 → 45/);
+  assert.ok(log.every((x) => x.user_name === '관리자'));
+  // 제품별 조회, 아무것도 안 바뀐 저장은 기록 안 함
+  const before = (await t.rpc('list_audit', { p_entity: '제품', p_entity_id: String(pid) })).length;
+  await t.rpc('save_product', { p: { id: pid, name: 'Kit v2', company: 'Q', cat_no: 'K1', unit: '병', min_stock: 3 } });
+  assert.equal((await t.rpc('list_audit', { p_entity: '제품', p_entity_id: String(pid) })).length, before);
+  await rejects(t.db.query(`update public.audit_log set detail = 'x'`), /수정하거나 삭제할 수 없습니다/);
+});
+
+test('엑셀 부분 등록: 오류 줄만 빼고 나머지 등록, 오류 줄 번호 보고', async () => {
+  const t = await setupDb();
+  const rows = [
+    { _row: 2, category: '시료', subcategory: '간섭물질', name: 'Hemoglobin', company: 'Sigma', cat_no: 'H1', unit: 'g', qty: 1, location: '냉장고' },
+    { _row: 3, category: '시약', subcategory: '표준물질', name: 'Bad', company: 'X', cat_no: 'X1', unit: 'ea', qty: 1, location: '냉장고' },
+    { _row: 4, category: '소모품', name: 'Tube', company: 'E', cat_no: 'T1', unit: 'bag', qty: 2 },
+    { _row: 5, category: '소모품', name: 'Tip', company: 'A', cat_no: 'P1', unit: 'rack', qty: 3, location: '선반' },
+  ];
+  await rejects(t.rpc('import_rows', { rows }), /3행: .*세부분류가 없습니다/);
+  assert.equal((await t.rpc('list_products')).length, 0, '기본(전체 취소) 모드는 아무것도 등록 안 함');
+  const res = await t.rpc('import_rows', { rows, p_skip_errors: true });
+  assert.equal(res.ok, 2);
+  assert.deepEqual(res.errors.map((e) => e.row), [3, 4]);
+  assert.match(res.errors[1].message, /보관위치/);
+  const names = (await t.rpc('list_products')).map((p) => p.name).sort();
+  assert.deepEqual(names, ['Hemoglobin', 'Tip'], '실패한 줄의 제품은 남지 않음');
+  assert.ok(await t.ledgerOk());
+});

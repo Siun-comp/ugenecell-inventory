@@ -1,5 +1,5 @@
 // 입고: 제품 검색(초성) · 새 제품 빠른 등록 · 바코드 · 다시 입고
-import { store, esc, $, fmtQty, fmtDateTime, today, options, STATUSES, CATEGORIES, locationOptions, toast, refreshAlertBadge } from '../ui.js';
+import { store, esc, $, fmtQty, fmtDateTime, today, options, STATUSES, categorySelects, bindCategorySelects, catTag, locationOptions, toast, refreshAlertBadge } from '../ui.js';
 import { scanButton, attachScan } from '../scanner.js';
 import { attachProductPicker } from '../picker.js';
 import { icon } from '../icons.js';
@@ -40,7 +40,7 @@ export async function render(root) {
               <label>회사 * <small class="muted">(시료: 출처)</small><input name="n_company" list="company-list"></label>
               <label>Cat# * <small class="muted">(시료: 내부코드)</small><input name="n_cat_no">
                 <span class="check-inline"><input type="checkbox" name="n_nocat" id="n-nocat"> <label for="n-nocat">Cat# 없음 (자동 코드)</label></span></label>
-              <label>분류<select name="n_category">${options(CATEGORIES, '시약')}</select></label>
+              ${categorySelects('', '', { catName: 'n_category', subName: 'n_subcategory' })}
               <label>규격/용량<input name="n_spec" placeholder="예: 5 mL, 96/rack"></label>
             </div>
             <div id="quick-gtin" class="muted small" hidden></div>
@@ -68,6 +68,7 @@ export async function render(root) {
     </div>`;
 
   const f = $('#recv-form');
+  bindCategorySelects(f, { catName: 'n_category', subName: 'n_subcategory' });
   let products = [];
   let mode = 'pick';          // 'pick' | 'new'
   let pendingGtin = '';
@@ -82,7 +83,7 @@ export async function render(root) {
     info.hidden = !p;
     $('#unit-label').textContent = p ? `(${p.unit})` : '';
     if (p) {
-      info.innerHTML = `<b>${esc(p.name)}</b> <span class="tag">${esc(p.category)}</span><br>
+      info.innerHTML = `<b>${esc(p.name)}</b> ${catTag(p.category, p.subcategory)}<br>
         <span class="muted">${esc(p.company)} · ${esc(p.cat_no)}${p.spec ? ' · ' + esc(p.spec) : ''}</span><br>
         현재 총 재고 <b>${fmtQty(p.total)} ${esc(p.unit)}</b>${p.min_stock > 0 ? ` (최소 ${fmtQty(p.min_stock)})` : ''}`;
     }
@@ -192,7 +193,7 @@ export async function render(root) {
         if (!cat && !f.n_nocat.checked) throw new Error('Cat#를 입력하거나 "Cat# 없음"을 체크하세요.');
         if (!cat) cat = 'NC-' + Date.now().toString(36).toUpperCase();
         const id = Number(await store.api.rpc('save_product', { p: {
-          category: f.n_category.value, name, unit, company, cat_no: cat, spec: f.n_spec.value.trim(), gtin: pendingGtin || undefined } }));
+          category: f.n_category.value, subcategory: f.n_subcategory.value, name, unit, company, cat_no: cat, spec: f.n_spec.value.trim(), gtin: pendingGtin || undefined } }));
         await loadProducts();
         p = products.find((x) => x.id === id);
         pendingGtin = '';

@@ -1,5 +1,5 @@
 // 주문 요청 / 발주 관리
-import { store, esc, $, $$, fmtQty, fmtDate, fmtDateTime, today, options, CATEGORIES, STATUSES, locationOptions,
+import { store, esc, $, $$, fmtQty, fmtDate, fmtDateTime, today, options, categoryNames, STATUSES, locationOptions,
   modal, toast, debounce, downloadXlsx, refreshAlertBadge } from '../ui.js';
 import { icon } from '../icons.js';
 import { scanButton, attachScan } from '../scanner.js';
@@ -34,7 +34,7 @@ export async function openOrderRequest(preset = {}) {
       </div>
       <div data-kind="new" hidden>
         <div class="grid2">
-          <label>분류<select name="category">${options(CATEGORIES, '시약')}</select></label>
+          <label>분류<select name="category">${options(categoryNames(), categoryNames()[0])}</select></label>
           <label>단위 *<input name="unit" list="unit-list" placeholder="병, kit, box…"></label>
         </div>
         <label>제품명 *<input name="item_name"></label>

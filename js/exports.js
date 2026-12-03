@@ -1,5 +1,5 @@
 // 각 화면의 엑셀 내보내기 정의 (서식은 xlsx.js)
-import { store, fmtDate, fmtDateTime, today, daysUntil, warnDays, locationPath, locationTree } from './ui.js';
+import { store, categoryNames, fmtDate, fmtDateTime, today, daysUntil, warnDays, locationPath, locationTree } from './ui.js';
 import { exportXlsx } from './xlsx.js';
 
 const num = (v) => (v === null || v === undefined || v === '' ? '' : Math.round(Number(v) * 1000) / 1000);
@@ -20,7 +20,7 @@ function stockDetail(stock) {
   return [...stock]
     .sort((a, b) => (order.get(a.location_id) ?? 1e9) - (order.get(b.location_id) ?? 1e9) || a.name.localeCompare(b.name, 'ko') || String(a.expiry_date || '9').localeCompare(String(b.expiry_date || '9')))
     .map((s) => ({
-      보관위치: locationPath(s.location_id), 분류: s.category, 제품명: s.name, 회사: s.company, 'Cat#': s.cat_no, '규격/농도': s.spec,
+      보관위치: locationPath(s.location_id), 분류: s.category, 세부분류: s.subcategory || '', 제품명: s.name, 회사: s.company, 'Cat#': s.cat_no, '규격/농도': s.spec,
       Lot: s.lot_no, 유효기간: fmtDate(s.expiry_date), '남은 일수': daysText(s.expiry_date), 관리상태: s.status,
       수량: num(s.qty), 단위: s.unit, 소분: s.parent_lot_id ? '소분' : '', 입고일: fmtDate(s.received_date),
       '실사 수량(기입)': '', '확인 메모': '',
@@ -33,7 +33,7 @@ function productTotals(products, stock) {
     const earliest = mine.map((s) => s.expiry_date).filter(Boolean).sort()[0];
     const low = p.min_stock > 0 && p.total <= p.min_stock;
     return {
-      분류: p.category, 제품명: p.name, 회사: p.company, 'Cat#': p.cat_no, '규격/농도': p.spec, 단위: p.unit,
+      분류: p.category, 세부분류: p.subcategory || '', 제품명: p.name, 회사: p.company, 'Cat#': p.cat_no, '규격/농도': p.spec, 단위: p.unit,
       '총 재고': num(p.total), 최소재고: num(p.min_stock) || '', 상태: low ? '부족' : '', 'Lot·위치 수': mine.length,
       '가장 빠른 유효기간': fmtDate(earliest), 'GTIN': p.gtin || '',
       _tone: low ? 'red' : expiryTone(earliest) === 'red' ? 'orange' : null,
@@ -43,7 +43,7 @@ function productTotals(products, stock) {
 function stockSummary(products, stock, alerts) {
   const active = products.filter((p) => p.active);
   const by = (k) => alerts.filter((a) => a.kind === k).length;
-  const cats = ['시약', '소모품', '시료', '기타'].map((c) => [`  ${c}`, active.filter((p) => p.category === c).length]);
+  const cats = categoryNames(true).map((c) => [`  ${c}`, active.filter((p) => p.category === c).length]).filter(([, n]) => n);
   return [
     ['기준 일시', fmtDateTime(new Date())],
     ['', ''],
@@ -64,8 +64,8 @@ export async function exportStock() {
   const [stock, products, alerts] = await Promise.all([store.api.rpc('list_stock'), store.api.rpc('list_products'), store.api.rpc('get_alerts')]);
   await exportXlsx(`현재재고_${today()}.xlsx`, [
     { name: '요약', title: '재고 현황 요약', kv: stockSummary(products, stock, alerts) },
-    { name: '재고 상세', title: '재고 상세 (보관위치순 · 실사 점검표)', rows: stockDetail(stock), freezeCols: 3,
-      center: ['분류', '관리상태', '소분', '단위', '남은 일수'], widths: { '실사 수량(기입)': 14, '확인 메모': 22 } },
+    { name: '재고 상세', title: '재고 상세 (보관위치순 · 실사 점검표)', rows: stockDetail(stock), freezeCols: 4,
+      center: ['관리상태', '소분', '단위', '남은 일수'], widths: { '실사 수량(기입)': 14, '확인 메모': 22 } },
     { name: '제품별 합계', title: '제품별 재고 합계', rows: productTotals(products, stock), freezeCols: 2, center: ['분류', '상태', '단위'] },
   ]);
 }
@@ -75,7 +75,7 @@ function productRows(products) {
   return products.map((p) => {
     const low = p.min_stock > 0 && p.total <= p.min_stock;
     return {
-      분류: p.category, 제품명: p.name, 회사: p.company, 'Cat#': p.cat_no, '규격/농도': p.spec, 단위: p.unit,
+      분류: p.category, 세부분류: p.subcategory || '', 제품명: p.name, 회사: p.company, 'Cat#': p.cat_no, '규격/농도': p.spec, 단위: p.unit,
       '총 재고': num(p.total), 최소재고: num(p.min_stock) || '', 상태: !p.active ? '미사용' : low ? '부족' : '',
       CAS: p.cas_no, 유해성: p.hazard, GTIN: p.gtin || '', 설명: p.description, 비고: p.note,
       _tone: !p.active ? 'gray' : low ? 'red' : null,
@@ -140,9 +140,10 @@ export async function exportAlerts(alerts) {
 // ---------- 전체 백업 ----------
 export async function exportBackup() {
   const from = new Date(Date.now() - 365 * 864e5).toISOString().slice(0, 10);
-  const [products, stock, alerts, tx, orders] = await Promise.all([
+  const [products, stock, alerts, tx, orders, audit] = await Promise.all([
     store.api.rpc('list_products'), store.api.rpc('list_stock'), store.api.rpc('get_alerts'),
     store.api.rpc('list_transactions', { p_limit: 20000, p_from: from }), store.api.rpc('list_orders'),
+    store.api.rpc('list_audit', { p_limit: 20000, p_from: from }),
   ]);
   await exportXlsx(`재고관리_백업_${today()}.xlsx`, [
     { name: '요약', title: '전체 백업 요약', kv: [...stockSummary(products, stock, alerts), ['', ''], ['기록 기간', `${from} ~ ${today()} (${tx.length}건)`], ['주문', `${orders.length}건`]] },
@@ -150,6 +151,21 @@ export async function exportBackup() {
     { name: '재고', title: '재고 상세 (보관위치순)', rows: stockDetail(stock), freezeCols: 3, center: ['분류', '관리상태', '소분', '단위', '남은 일수'] },
     { name: '기록', title: `입출고 기록 (${from} ~ ${today()})`, rows: txRows(tx), freezeCols: 3, center: ['유형', '단위', '사용자'] },
     { name: '주문', title: '주문 목록', rows: orderRows(orders), freezeCols: 2, center: ['번호', '상태', '긴급', '분류', '단위'] },
+    { name: '변경 이력', title: `변경 이력 (${from} ~ ${today()})`, rows: auditRows(audit), freezeCols: 3, center: ['대상', '작업', '사용자'], widths: { '변경 내용': 60 } },
     { name: '보관위치', title: '보관위치', rows: locationTree(true).map((l) => ({ 보관위치: l.path, 메모: l.note, 상태: l.active ? '' : '숨김', _tone: l.active ? null : 'gray' })) },
+  ]);
+}
+
+// ---------- 변경 이력 ----------
+export function auditRows(rows) {
+  return rows.map((a) => ({
+    일시: fmtDateTime(a.created_at), 대상: a.entity, 항목: a.entity_label, 작업: a.action,
+    '변경 내용': (a.detail || '').replaceAll(' / ', '\n'), 사용자: a.user_name || '',
+  }));
+}
+export async function exportAudit(rows, from, to) {
+  await exportXlsx(`변경이력_${from || '처음'}_${to || today()}.xlsx`, [
+    { name: '변경 이력', title: `변경 이력 (${from || '처음'} ~ ${to || today()})`, rows: auditRows(rows), freezeCols: 3,
+      center: ['대상', '작업', '사용자'], widths: { '변경 내용': 60 }, note: '제품·Lot·보관위치·분류·사용자·설정 변경' },
   ]);
 }

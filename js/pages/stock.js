@@ -1,6 +1,6 @@
 // 재고 현황: 왼쪽 보관위치 트리 + 재고 목록, 드래그 앤 드롭으로 이동/소분
 import { store, esc, $, $$, fmtQty, expiryBadge, statusBadge, locationTree, descendantIds, locationPath, options,
-  CATEGORIES, STATUSES, debounce, daysUntil, warnDays, modal, toast, refreshAlertBadge } from '../ui.js';
+  categoryFilterOptions, matchCategory, catTag, STATUSES, debounce, daysUntil, warnDays, modal, toast, refreshAlertBadge } from '../ui.js';
 import { actionSelect, runAction, openFefoIssue } from '../actions.js';
 import { icon } from '../icons.js';
 import { scanWithCamera, parseBarcode } from '../scanner.js';
@@ -18,7 +18,7 @@ export async function render(root) {
         <div class="toolbar">
           <input id="f-q" type="search" placeholder="제품명, 회사, Cat#, Lot 검색" value="${esc(state.q)}">
           <button class="btn" id="f-scan" title="바코드로 찾기">${icon('camera', 18)}</button>
-          <select id="f-cat">${options(CATEGORIES, state.category, '전체 분류')}</select>
+          <select id="f-cat">${categoryFilterOptions(state.category)}</select>
           <select id="f-status">${options(STATUSES, state.status, '전체 상태')}</select>
           <label class="check"><input type="checkbox" id="f-exp" ${state.expiring ? 'checked' : ''}> 유효기간 임박/만료</label>
           <button class="btn" id="f-fefo" title="유효기간 빠른 재고부터 자동 차감">${icon('clock', 16)} FEFO 출고</button>
@@ -40,10 +40,10 @@ export async function render(root) {
     const locSet = state.loc ? descendantIds(state.loc) : null;
     return rows.filter((r) =>
       (!locSet || locSet.has(r.location_id)) &&
-      (!state.category || r.category === state.category) &&
+      matchCategory(state.category, r.category, r.subcategory) &&
       (!state.status || r.status === state.status) &&
       (!state.expiring || (r.expiry_date && daysUntil(r.expiry_date) <= warnDays())) &&
-      (!q || [r.name, r.company, r.cat_no, r.lot_no, r.spec, r.cas_no].some((v) => String(v || '').toLowerCase().includes(q))));
+      (!q || [r.name, r.company, r.cat_no, r.lot_no, r.spec, r.cas_no, r.category, r.subcategory].some((v) => String(v || '').toLowerCase().includes(q))));
   };
 
   const drawTree = () => {
@@ -66,7 +66,7 @@ export async function render(root) {
     if (!list.length) { tb.innerHTML = `<tr><td colspan="7" class="muted center">표시할 재고가 없습니다.</td></tr>`; return; }
     tb.innerHTML = list.map((r, i) => `
       <tr draggable="true" data-i="${rows.indexOf(r)}">
-        <td class="card-title"><div class="pname"><span class="tag">${esc(r.category)}</span> ${esc(r.name)}</div><div class="muted small">${esc(r.company)} · ${esc(r.cat_no)}${r.spec ? ' · ' + esc(r.spec) : ''}</div></td>
+        <td class="card-title"><div class="pname">${catTag(r.category, r.subcategory)} ${esc(r.name)}</div><div class="muted small">${esc(r.company)} · ${esc(r.cat_no)}${r.spec ? ' · ' + esc(r.spec) : ''}</div></td>
         <td data-label="Lot">${esc(r.lot_no || '-')}${r.parent_lot_id ? ' <span class="muted small">(소분)</span>' : ''}</td>
         <td data-label="유효기간">${expiryBadge(r.expiry_date)}</td>
         <td data-label="상태">${statusBadge(r.status)}</td>

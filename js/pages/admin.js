@@ -7,13 +7,13 @@ export async function render(root) {
   if (store.me.role !== 'admin') { root.innerHTML = '<p class="muted">관리자만 볼 수 있습니다.</p>'; return; }
   root.innerHTML = `
     <div class="tabs">
-      <button data-tab="users">사용자</button><button data-tab="locations">보관위치</button><button data-tab="settings">설정</button>
+      <button data-tab="users">사용자</button><button data-tab="locations">보관위치</button><button data-tab="categories">분류</button><button data-tab="settings">설정</button>
     </div>
     <section class="card" id="adm"></section>`;
   const show = async (t) => {
     tab = t;
     $$('.tabs button').forEach((b) => b.classList.toggle('sel', b.dataset.tab === t));
-    await ({ users, locations, settings })[t]($('#adm'));
+    await ({ users, locations, categories, settings })[t]($('#adm'));
   };
   $('.tabs').addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (b) show(b.dataset.tab); });
   await show(tab);
@@ -117,6 +117,78 @@ async function locations(el) {
       }
     } catch (err) { toast(err.message, 'error'); }
     if (done !== undefined) locations(el);
+  };
+}
+
+// ---------- 분류 (대분류 + 선택 세부분류) ----------
+async function categories(el) {
+  await refreshBootstrap();
+  const cats = store.categories;
+  const row = (kind, item, i, list, cat) => `
+    <li class="${item.active ? '' : 'inactive'} ${kind === 'sub' ? 'sub' : ''}" data-kind="${kind}" data-key="${kind === 'cat' ? esc(item.name) : item.id}" ${cat ? `data-cat="${esc(cat)}"` : ''}>
+      <span class="grow">${kind === 'sub' ? '└ ' : ''}<b>${esc(item.name)}</b>
+        <span class="muted small">제품 ${item.product_count}개</span> ${item.active ? '' : '<span class="badge gray">숨김</span>'}</span>
+      <span class="order-btns">
+        <button class="btn sm icon" data-act="up" ${i === 0 ? 'disabled' : ''} aria-label="위로">↑</button>
+        <button class="btn sm icon" data-act="down" ${i === list.length - 1 ? 'disabled' : ''} aria-label="아래로">↓</button>
+      </span>
+      ${kind === 'cat' ? '<button class="btn sm" data-act="add-sub">+ 세부분류</button>' : ''}
+      <button class="btn sm" data-act="rename">이름 변경</button>
+      ${item.active ? '<button class="btn sm danger-outline" data-act="delete">삭제</button>' : '<button class="btn sm" data-act="restore">복원</button>'}
+    </li>`;
+  el.innerHTML = `
+    <div class="row-between"><h3>분류</h3><button class="btn primary" data-act="add-cat">+ 대분류 추가</button></div>
+    <p class="hint">제품은 <b>대분류(필수)</b>와 <b>세부분류(선택)</b>를 가집니다. 세부분류는 필요할 때만 쓰고 평소에는 비워 두면 됩니다.
+      이름을 바꾸면 기존 제품에도 자동 반영됩니다. 사용 중인 분류는 삭제 대신 숨김 처리됩니다(기존 제품은 유지, 새 등록 목록에서만 빠짐). 모든 변경은 기록에 남습니다.</p>
+    <ul class="loc-admin">${cats.map((c, i) => row('cat', c, i, cats) + c.subs.map((s, j) => row('sub', s, j, c.subs, c.name)).join('')).join('')}</ul>`;
+
+  const ask = (title, value = '') => modal({ title, submitLabel: '저장',
+    body: `<label>이름 *<input name="name" required maxlength="40" value="${esc(value)}"></label>`, onSubmit: (f, d) => d.name.trim() });
+
+  el.onclick = async (e) => {
+    const b = e.target.closest('[data-act]'); if (!b) return;
+    const li = b.closest('li');
+    const kind = li?.dataset.kind, key = li?.dataset.key, cat = li?.dataset.cat;
+    const item = kind === 'cat' ? cats.find((c) => c.name === key) : kind === 'sub' ? cats.find((c) => c.name === cat).subs.find((s) => String(s.id) === key) : null;
+    let done = false;
+    try {
+      const act = b.dataset.act;
+      if (act === 'add-cat') {
+        const name = await ask('대분류 추가'); if (name) { await store.api.rpc('save_category', { p: { name } }); done = true; }
+      } else if (act === 'add-sub') {
+        const name = await ask(`세부분류 추가 · ${key}`); if (name) { await store.api.rpc('save_subcategory', { p: { category: key, name } }); done = true; }
+      } else if (act === 'rename') {
+        const name = await ask('이름 변경', item.name);
+        if (name && name !== item.name) {
+          if (kind === 'cat') await store.api.rpc('save_category', { p: { old_name: item.name, name } });
+          else await store.api.rpc('save_subcategory', { p: { id: item.id, name } });
+          toast('이름을 바꿨습니다. 기존 제품에도 반영됩니다.'); done = true;
+        }
+      } else if (act === 'restore') {
+        if (kind === 'cat') await store.api.rpc('save_category', { p: { old_name: item.name, name: item.name, active: true } });
+        else await store.api.rpc('save_subcategory', { p: { id: item.id, name: item.name, active: true } });
+        done = true;
+      } else if (act === 'delete') {
+        const label = kind === 'cat' ? item.name : `${cat} > ${item.name}`;
+        if (await confirmBox('분류 삭제', `<b>${esc(label)}</b>을(를) 삭제할까요?<br><span class="muted small">사용 중인 제품이 있으면 숨김 처리됩니다.</span>`, { danger: true, label: '삭제' })) {
+          const r = kind === 'cat' ? await store.api.rpc('delete_category', { p_name: item.name }) : await store.api.rpc('delete_subcategory', { p_id: item.id });
+          toast(r === 'hidden' ? '사용 중이라 숨김 처리했습니다.' : '삭제했습니다.'); done = true;
+        }
+      } else if (act === 'up' || act === 'down') {
+        const list = kind === 'cat' ? [...cats] : [...cats.find((c) => c.name === cat).subs];
+        const i = list.indexOf(item), j = act === 'up' ? i - 1 : i + 1;
+        [list[i], list[j]] = [list[j], list[i]];
+        el.querySelectorAll('.order-btns button').forEach((x) => { x.disabled = true; });
+        for (const [k, x] of list.entries()) {
+          const order = (k + 1) * 10;
+          if (x.sort_order === order) continue;
+          if (kind === 'cat') await store.api.rpc('save_category', { p: { old_name: x.name, name: x.name, sort_order: order } });
+          else await store.api.rpc('save_subcategory', { p: { id: x.id, name: x.name, sort_order: order } });
+        }
+        done = true;
+      }
+    } catch (err) { toast(err.message, 'error'); }
+    if (done) categories(el);
   };
 }
 

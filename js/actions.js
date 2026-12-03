@@ -1,5 +1,5 @@
 // 재고 작업 대화상자 (출고/이동/소분/상태변경/실사/폐기) 및 제품 등록/수정
-import { store, esc, fmtQty, modal, toast, locationOptions, locationPath, options, CATEGORIES, STATUSES, statusBadge, fmtDate, daysUntil, debounce, expiryBadge } from './ui.js';
+import { store, esc, fmtQty, modal, toast, locationOptions, locationPath, options, categorySelects, bindCategorySelects, STATUSES, statusBadge, fmtDate, daysUntil, debounce, expiryBadge } from './ui.js';
 import { icon } from './icons.js';
 import { attachProductPicker } from './picker.js';
 
@@ -192,7 +192,7 @@ export function productForm(p = {}) {
   const isAdmin = store.me?.role === 'admin';
   return `
     <div class="grid2">
-      <label>분류 *<select name="category" required>${options(CATEGORIES, p.category || '시약')}</select></label>
+      ${categorySelects(p.category, p.subcategory)}
       <label>단위 * <small class="muted">(최소재고 기준)</small><input name="unit" required value="${esc(p.unit || '')}" placeholder="병, kit, box, rack, tube…" list="unit-list"></label>
     </div>
     <label>제품명 *<input name="name" required value="${esc(p.name || '')}"></label>
@@ -215,6 +215,7 @@ export function openProductModal(p = {}) {
   return modal({
     title: p.id ? '제품 수정' : '새 제품 등록', submitLabel: '저장', wide: true,
     body: productForm(p),
+    onOpen: (dlg) => bindCategorySelects(dlg),
     onSubmit: async (f, d) => {
       const payload = { ...d, id: p.id ?? null, min_stock: d.min_stock === '' ? 0 : Number(d.min_stock) };
       if (p.id && store.me.role === 'admin') payload.active = f.elements.active?.checked ?? true;

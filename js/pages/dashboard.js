@@ -1,5 +1,5 @@
 // 대시보드
-import { store, esc, fmtQty, fmtDate, fmtDateTime, refreshAlertBadge } from '../ui.js';
+import { store, categoryNames, esc, fmtQty, fmtDate, fmtDateTime, refreshAlertBadge } from '../ui.js';
 import { icon } from '../icons.js';
 import { openFefoIssue } from '../actions.js';
 
@@ -13,7 +13,7 @@ export async function render(root) {
   const openOrders = orders.filter((o) => ['요청', '주문중'].includes(o.status));
   const un = (k) => alerts.filter((a) => a.kind === k && !a.ack);
   const active = products.filter((p) => p.active);
-  const byCat = ['시약', '소모품', '시료', '기타'].map((c) => [c, active.filter((p) => p.category === c).length]);
+  const byCat = categoryNames(true).map((c) => [c, active.filter((p) => p.category === c).length]);
   const urgent = alerts.filter((a) => !a.ack).slice(0, 6);
   const stat = (href, ic, tone, label, value, foot) => `
     <a class="stat ${tone}" href="${href}">

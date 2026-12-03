@@ -412,3 +412,8 @@ label[hidden] { display: none; }
   .place-table .qty-in { max-width: none; }
 }
 .nav-badge[hidden] { display: none; }
+.tag-sub { font-weight: 500; opacity: .85; }
+.loc-admin li.sub { padding-left: 22px; }
+.audit-detail { margin: 4px 0 2px; padding: 6px 10px; background: var(--gray-soft); border-radius: 6px; font-size: 12.5px; line-height: 1.6; }
+.audit-box { margin-top: 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 8px 12px; }
+.audit-box summary { cursor: pointer; font-weight: 600; }

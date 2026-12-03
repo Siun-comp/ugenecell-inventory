@@ -32,7 +32,7 @@ create table if not exists public.locations (
 
 create table if not exists public.products (
   id          bigint generated always as identity primary key,
-  category    text not null check (category in ('시약','소모품','시료','기타')),
+  category    text not null,
   name        text not null,
   company     text not null,                 -- 시료: 출처
   cat_no      text not null,                 -- 시료: 내부 코드
@@ -70,6 +70,53 @@ create index if not exists lots_product_idx on public.lots(product_id);
 -- 제조사 바코드(GS1) 제품코드. 바코드 스캔 시 제품 자동 선택에 사용
 alter table public.products add column if not exists gtin text not null default '';
 create unique index if not exists products_gtin_uq on public.products(gtin) where gtin <> '';
+
+-- ---------- 분류: 대분류(필수) + 세부분류(선택), 관리자가 편집 ----------
+create table if not exists public.categories (
+  name        text primary key,
+  sort_order  int not null default 0,
+  active      boolean not null default true,
+  created_at  timestamptz not null default now()
+);
+create table if not exists public.subcategories (
+  id          bigint generated always as identity primary key,
+  category    text not null references public.categories(name) on update cascade,
+  name        text not null,
+  sort_order  int not null default 0,
+  active      boolean not null default true,
+  created_at  timestamptz not null default now(),
+  unique (category, name)
+);
+do $$ begin
+  -- 처음 설치할 때만 기본 분류 생성 (관리자가 바꾼 이름이 재실행으로 되살아나지 않도록)
+  if not exists (select 1 from public.categories) then
+    insert into public.categories(name, sort_order) values ('시약', 10), ('소모품', 20), ('시료', 30), ('기타', 90);
+    insert into public.subcategories(category, name, sort_order) values
+      ('시료', '검체', 10), ('시료', '표준물질', 20), ('시료', '대조물질', 30), ('시료', '간섭물질', 40);
+  end if;
+end $$;
+insert into public.categories(name, sort_order) select distinct category, 50 from public.products on conflict do nothing;
+alter table public.products drop constraint if exists products_category_check;
+alter table public.products add column if not exists subcategory text;
+alter table public.products drop constraint if exists products_category_fkey;
+alter table public.products add constraint products_category_fkey foreign key (category) references public.categories(name) on update cascade;
+alter table public.categories    enable row level security;
+alter table public.subcategories enable row level security;
+
+-- ---------- 변경 기록: 제품·Lot·위치·사용자·분류·설정 (수정·삭제 불가) ----------
+create table if not exists public.audit_log (
+  id            bigint generated always as identity primary key,
+  created_at    timestamptz not null default now(),
+  user_id       uuid references public.profiles(id),
+  entity        text not null,              -- 제품 / Lot / 보관위치 / 사용자 / 분류 / 설정
+  entity_id     text,
+  entity_label  text not null default '',
+  action        text not null,              -- 등록 / 수정 / 숨김 / 삭제 …
+  detail        text not null default ''    -- '항목: 이전 → 이후 / …'
+);
+create index if not exists audit_created_idx on public.audit_log(created_at desc);
+create index if not exists audit_entity_idx on public.audit_log(entity, entity_id);
+alter table public.audit_log enable row level security;
 
 create table if not exists public.stock (
   lot_id      bigint not null references public.lots(id),
@@ -126,7 +173,7 @@ alter table public.settings     enable row level security;
 create table if not exists public.orders (
   id             bigint generated always as identity primary key,
   product_id     bigint references public.products(id),     -- 미등록 새 품목이면 null (입고 시 자동 등록)
-  category       text not null default '시약' check (category in ('시약','소모품','시료','기타')),
+  category       text not null default '시약',
   item_name      text not null,
   company        text not null,
   cat_no         text not null,
@@ -157,6 +204,7 @@ create index if not exists orders_product_idx on public.orders(product_id);
 -- 구버전(승인 단계 있던 상태값) → 새 상태값
 alter table public.orders add column if not exists requested_qty numeric;
 alter table public.orders drop constraint if exists orders_status_check;
+alter table public.orders drop constraint if exists orders_category_check;
 update public.orders set status = '요청' where status = '승인';
 update public.orders set status = '주문중' where status = '주문완료';
 update public.orders set status = '취소' where status = '반려';
@@ -334,6 +382,35 @@ create trigger tx_immutable before update or delete on public.transactions
 drop trigger if exists order_events_immutable on public.order_events;
 create trigger order_events_immutable before update or delete on public.order_events
   for each row execute function public._tx_immutable();
+drop trigger if exists audit_log_immutable on public.audit_log;
+create trigger audit_log_immutable before update or delete on public.audit_log
+  for each row execute function public._tx_immutable();
+
+create or replace function public._audit(p_entity text, p_id text, p_label text, p_action text, p_detail text) returns void
+language sql security definer set search_path = public as $$
+  insert into public.audit_log(user_id, entity, entity_id, entity_label, action, detail)
+  values (auth.uid(), p_entity, p_id, coalesce(p_label,''), p_action, coalesce(p_detail,''));
+$$;
+
+-- 두 jsonb 에서 labels 에 지정한 항목 중 바뀐 것만 '라벨: 이전 → 이후' 로
+create or replace function public._diff(o jsonb, n jsonb, labels jsonb) returns text
+language sql immutable as $$
+  select string_agg((l.value #>> '{}') || ': ' || coalesce(nullif(o->>l.key,''), '(없음)') || ' → ' || coalesce(nullif(n->>l.key,''), '(없음)'), ' / ' order by l.ord)
+  from jsonb_each(labels) with ordinality as l(key, value, ord)
+  where (o->>l.key) is distinct from (n->>l.key);
+$$;
+
+create or replace function public._categories_json() returns jsonb
+language sql stable security definer set search_path = public as $$
+  select coalesce(jsonb_agg(jsonb_build_object(
+      'name', c.name, 'sort_order', c.sort_order, 'active', c.active,
+      'product_count', (select count(*) from public.products p where p.category = c.name),
+      'subs', coalesce((select jsonb_agg(jsonb_build_object('id', s.id, 'name', s.name, 'sort_order', s.sort_order, 'active', s.active,
+                  'product_count', (select count(*) from public.products p where p.category = c.name and p.subcategory = s.name))
+                order by s.sort_order, s.name) from public.subcategories s where s.category = c.name), '[]'))
+    order by c.sort_order, c.name), '[]')
+  from public.categories c;
+$$;
 
 -- ---------- 조회 RPC ------------------------------------------------
 
@@ -350,7 +427,8 @@ begin
         'id', id, 'parent_id', parent_id, 'name', name, 'note', note,
         'sort_order', sort_order, 'active', active, 'path', public.location_path(id))
         order by sort_order, name) from public.locations), '[]'),
-    'settings', coalesce((select jsonb_object_agg(key, value) from public.settings), '{}')
+    'settings', coalesce((select jsonb_object_agg(key, value) from public.settings), '{}'),
+    'categories', public._categories_json()
   );
 end $$;
 
@@ -375,7 +453,7 @@ begin
       'lot_id', l.id, 'location_id', s.location_id, 'qty', s.qty, 'updated_at', s.updated_at,
       'lot_no', l.lot_no, 'expiry_date', l.expiry_date, 'status', l.status, 'unit', l.unit,
       'factor', l.factor, 'parent_lot_id', l.parent_lot_id, 'received_date', l.received_date, 'lot_note', l.note,
-      'product_id', p.id, 'category', p.category, 'name', p.name, 'company', p.company,
+      'product_id', p.id, 'category', p.category, 'subcategory', p.subcategory, 'name', p.name, 'company', p.company,
       'cat_no', p.cat_no, 'gtin', p.gtin, 'base_unit', p.unit, 'spec', p.spec, 'cas_no', p.cas_no, 'hazard', p.hazard,
       'description', p.description, 'product_note', p.note)
       order by p.name, l.expiry_date nulls last, l.id)
@@ -464,34 +542,51 @@ $$;
 -- 스캔한 바코드를 기존 제품에 연결
 create or replace function public.link_gtin(p_product bigint, p_gtin text) returns void
 language plpgsql security definer set search_path = public as $$
-declare g text := public._norm_gtin(p_gtin); other text;
+declare g text := public._norm_gtin(p_gtin); other text; old public.products;
 begin
   perform public._me();
   if length(g) <> 14 then raise exception 'GTIN 형식이 올바르지 않습니다.'; end if;
   select name into other from public.products where gtin = g and id <> p_product;
   if other is not null then raise exception '이 바코드는 이미 "%" 제품에 연결되어 있습니다.', other; end if;
+  select * into old from public.products where id = p_product for update;
   update public.products set gtin = g where id = p_product;
+  perform public._audit('제품', p_product::text, old.name, '바코드 연결', 'GTIN: ' || coalesce(nullif(old.gtin,''), '(없음)') || ' → ' || g);
 end $$;
 
 create or replace function public.save_product(p jsonb) returns bigint
 language plpgsql security definer set search_path = public as $$
-declare me public.profiles := public._me(); v_id bigint;
+declare me public.profiles := public._me(); v_id bigint; old public.products; v_cat text; v_sub text; v_detail text;
 begin
   if coalesce(trim(p->>'name'),'') = '' or coalesce(trim(p->>'company'),'') = ''
      or coalesce(trim(p->>'cat_no'),'') = '' or coalesce(trim(p->>'unit'),'') = '' then
     raise exception '제품명, 회사, Cat#, 단위는 필수입니다.';
   end if;
+  if (p->>'id') is not null then
+    select * into old from public.products where id = (p->>'id')::bigint for update;
+    if old.id is null then raise exception '제품을 찾을 수 없습니다.'; end if;
+  end if;
+  -- 분류 / 세부분류 확인 (세부분류는 선택)
+  v_cat := coalesce(nullif(trim(p->>'category'),''), old.category, '기타');
+  v_sub := case when p ? 'subcategory' then nullif(trim(p->>'subcategory'),'') else old.subcategory end;
+  if not exists (select 1 from public.categories where name = v_cat) then
+    raise exception '"%" 분류가 없습니다. 관리 > 분류에서 확인하세요.', v_cat;
+  end if;
+  if v_sub is not null and not exists (select 1 from public.subcategories where category = v_cat and name = v_sub) then
+    raise exception '"%" 분류에 "%" 세부분류가 없습니다.', v_cat, v_sub;
+  end if;
   begin
-    if (p->>'id') is null then
-      insert into public.products(category, name, company, cat_no, unit, spec, cas_no, hazard, description, min_stock, note, created_by, gtin)
-      values (coalesce(p->>'category','기타'), trim(p->>'name'), trim(p->>'company'), trim(p->>'cat_no'), trim(p->>'unit'),
+    if old.id is null then
+      insert into public.products(category, subcategory, name, company, cat_no, unit, spec, cas_no, hazard, description, min_stock, note, created_by, gtin)
+      values (v_cat, v_sub, trim(p->>'name'), trim(p->>'company'), trim(p->>'cat_no'), trim(p->>'unit'),
               coalesce(p->>'spec',''), coalesce(p->>'cas_no',''), coalesce(p->>'hazard',''), coalesce(p->>'description',''),
               coalesce(nullif(p->>'min_stock','')::numeric, 0), coalesce(p->>'note',''), me.id, public._norm_gtin(p->>'gtin'))
       returning id into v_id;
+      perform public._audit('제품', v_id::text, trim(p->>'name'), '등록',
+        concat_ws(' · ', v_cat || coalesce(' > ' || v_sub, ''), trim(p->>'company'), trim(p->>'cat_no'), trim(p->>'unit')));
     else
-      v_id := (p->>'id')::bigint;
+      v_id := old.id;
       update public.products set
-        category = coalesce(p->>'category', category), name = trim(p->>'name'), company = trim(p->>'company'),
+        category = v_cat, subcategory = v_sub, name = trim(p->>'name'), company = trim(p->>'company'),
         cat_no = trim(p->>'cat_no'), unit = trim(p->>'unit'), spec = coalesce(p->>'spec',''),
         gtin = case when p ? 'gtin' then public._norm_gtin(p->>'gtin') else gtin end,
         cas_no = coalesce(p->>'cas_no',''), hazard = coalesce(p->>'hazard',''),
@@ -502,6 +597,9 @@ begin
       -- 기본 단위가 바뀌면 소분되지 않은 재고단위도 같이 변경
       update public.lots set unit = trim(p->>'unit') where product_id = v_id and parent_lot_id is null and factor = 1;
       perform public._refresh_acks(v_id);
+      select public._diff(to_jsonb(old), to_jsonb(n), '{"category":"분류","subcategory":"세부분류","name":"제품명","company":"회사","cat_no":"Cat#","unit":"단위","spec":"규격","gtin":"GTIN","cas_no":"CAS","hazard":"유해성","description":"설명","min_stock":"최소재고","note":"비고","active":"사용"}')
+        into v_detail from public.products n where n.id = v_id;
+      if v_detail is not null then perform public._audit('제품', v_id::text, trim(p->>'name'), '수정', v_detail); end if;
     end if;
   exception when unique_violation then
     if sqlerrm like '%gtin%' then raise exception '이 바코드(GTIN %)는 이미 다른 제품에 연결되어 있습니다.', p->>'gtin'; end if;
@@ -914,13 +1012,22 @@ end $$;
 -- 재고단위 정보 수정 (Lot 번호 / 유효기간 / 비고)
 create or replace function public.update_lot(p jsonb) returns void
 language plpgsql security definer set search_path = public as $$
+declare old public.lots; v_detail text; v_name text;
 begin
   perform public._me();
+  select * into old from public.lots where id = (p->>'id')::bigint for update;
+  if old.id is null then raise exception '재고단위를 찾을 수 없습니다.'; end if;
   update public.lots set
     lot_no = coalesce(trim(p->>'lot_no'), lot_no),
     expiry_date = case when p ? 'expiry_date' then nullif(p->>'expiry_date','')::date else expiry_date end,
     note = coalesce(p->>'note', note)
-  where id = (p->>'id')::bigint;
+  where id = old.id;
+  select public._diff(to_jsonb(old), to_jsonb(n), '{"lot_no":"Lot","expiry_date":"유효기간","note":"비고"}') into v_detail
+    from public.lots n where n.id = old.id;
+  select name into v_name from public.products where id = old.product_id;
+  if v_detail is not null then
+    perform public._audit('Lot', old.id::text, v_name || ' / Lot ' || coalesce(nullif(old.lot_no,''), '-'), '수정', v_detail);
+  end if;
 end $$;
 
 -- ---------- 경고 확인 ----------------------------------------------
@@ -955,20 +1062,22 @@ begin
     select id into nxt from public.locations where parent_id is not distinct from cur and name = part;
     if nxt is null then
       insert into public.locations(parent_id, name) values (cur, part) returning id into nxt;
+      perform public._audit('보관위치', nxt::text, public.location_path(nxt), '추가', '엑셀 일괄등록으로 자동 생성');
     end if;
     cur := nxt;
   end loop;
   return cur;
 end $$;
 
-create or replace function public.import_rows(rows jsonb) returns jsonb
+drop function if exists public.import_rows(jsonb);
+create or replace function public.import_rows(rows jsonb, p_skip_errors boolean default false) returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare me public.profiles := public._me(); r jsonb; i int := 0; v_prod bigint; v_loc bigint;
-        n_prod int := 0; n_recv int := 0; v_qty numeric;
+        n_prod int := 0; n_recv int := 0; v_qty numeric; errs jsonb := '[]'; ok int := 0;
 begin
   for r in select * from jsonb_array_elements(rows) loop
     i := i + 1;
-    begin
+    begin   -- 줄마다 저장점: 실패한 줄만 되돌림
       select id into v_prod from public.products where company = trim(r->>'company') and cat_no = trim(r->>'cat_no');
       if v_prod is null then
         v_prod := public.save_product(r - 'id');
@@ -983,18 +1092,20 @@ begin
                  'qty', v_qty, 'note', '엑셀 일괄등록'));
         n_recv := n_recv + 1;
       end if;
+      ok := ok + 1;
     exception when others then
-      raise exception '%행: %', i, sqlerrm;
+      if not p_skip_errors then raise exception '%행: %', coalesce(r->>'_row', i::text), sqlerrm; end if;
+      errs := errs || jsonb_build_object('row', coalesce((r->>'_row')::int, i), 'message', sqlerrm);
     end;
   end loop;
-  return jsonb_build_object('rows', i, 'new_products', n_prod, 'received', n_recv);
+  return jsonb_build_object('rows', i, 'ok', ok, 'new_products', n_prod, 'received', n_recv, 'errors', errs);
 end $$;
 
 -- ---------- 관리자 기능 --------------------------------------------
 
 create or replace function public.save_location(p jsonb) returns bigint
 language plpgsql security definer set search_path = public as $$
-declare v_id bigint; v_parent bigint := nullif(p->>'parent_id','')::bigint;
+declare v_id bigint; v_parent bigint := nullif(p->>'parent_id','')::bigint; old public.locations; o jsonb; n jsonb; v_detail text;
 begin
   perform public._require_admin();
   if coalesce(trim(p->>'name'),'') = '' then raise exception '위치 이름을 입력하세요.'; end if;
@@ -1003,18 +1114,25 @@ begin
       insert into public.locations(parent_id, name, note, sort_order)
       values (v_parent, trim(p->>'name'), coalesce(p->>'note',''), coalesce((p->>'sort_order')::int, 0))
       returning id into v_id;
+      perform public._audit('보관위치', v_id::text, public.location_path(v_id), '추가', '');
     else
       v_id := (p->>'id')::bigint;
+      select * into old from public.locations where id = v_id for update;
       -- 자기 자신이나 하위 위치 밑으로 옮기는 것 방지
       if v_parent is not null and exists (
           with recursive d(id) as (select v_id union all select l.id from public.locations l join d on l.parent_id = d.id)
           select 1 from d where id = v_parent) then
         raise exception '자기 자신이나 하위 위치 밑으로 옮길 수 없습니다.';
       end if;
+      o := jsonb_build_object('name', old.name, 'parent', coalesce(public.location_path(old.parent_id), '(최상위)'), 'note', old.note, 'active', old.active);
       update public.locations set parent_id = v_parent, name = trim(p->>'name'),
         note = coalesce(p->>'note',''), sort_order = coalesce((p->>'sort_order')::int, sort_order),
         active = coalesce((p->>'active')::boolean, active)
       where id = v_id;
+      select jsonb_build_object('name', name, 'parent', coalesce(public.location_path(parent_id), '(최상위)'), 'note', note, 'active', active)
+        into n from public.locations where id = v_id;
+      v_detail := public._diff(o, n, '{"name":"이름","parent":"상위 위치","note":"메모","active":"사용"}');
+      if v_detail is not null then perform public._audit('보관위치', v_id::text, public.location_path(v_id), '수정', v_detail); end if;
     end if;
   exception when unique_violation then
     raise exception '같은 위치 아래에 같은 이름이 이미 있습니다.';
@@ -1024,6 +1142,7 @@ end $$;
 
 create or replace function public.delete_location(p_id bigint) returns text
 language plpgsql security definer set search_path = public as $$
+declare v_path text := public.location_path(p_id);
 begin
   perform public._require_admin();
   if exists (select 1 from public.stock where location_id = p_id and qty > 0) then
@@ -1033,8 +1152,10 @@ begin
     raise exception '하위 위치가 있습니다. 하위 위치를 먼저 정리하세요.';
   end if;
   if exists (select 1 from public.transactions where from_location_id = p_id or to_location_id = p_id)
-     or exists (select 1 from public.locations where parent_id = p_id) then
+     or exists (select 1 from public.locations where parent_id = p_id)
+     or exists (select 1 from public.audit_log where entity = '보관위치' and entity_id = p_id::text) then
     update public.locations set active = false where id = p_id;   -- 기록 보존을 위해 숨김 처리
+    perform public._audit('보관위치', p_id::text, v_path, '숨김', '');
     return 'hidden';
   end if;
   delete from public.locations where id = p_id;
@@ -1050,32 +1171,173 @@ end $$;
 
 create or replace function public.update_user(p_id uuid, p_role text, p_active boolean, p_name text) returns void
 language plpgsql security definer set search_path = public as $$
+declare old public.profiles; v_detail text;
 begin
   perform public._require_admin();
   if p_role not in ('admin','member') then raise exception '잘못된 권한'; end if;
   if p_id = auth.uid() and (not p_active or p_role <> 'admin') then
     raise exception '자기 자신의 관리자 권한이나 사용 상태는 바꿀 수 없습니다. 다른 관리자에게 요청하세요.';
   end if;
+  select * into old from public.profiles where id = p_id for update;
   update public.profiles set role = p_role, active = p_active, name = coalesce(nullif(trim(p_name),''), name)
   where id = p_id;
   if not exists (select 1 from public.profiles where role = 'admin' and active) then
     raise exception '활성 관리자가 최소 1명은 있어야 합니다.';
   end if;
+  select public._diff(
+      jsonb_build_object('name', old.name, 'role', case old.role when 'admin' then '관리자' else '일반' end, 'active', case when old.active then '사용' else '사용 안 함(승인 대기)' end),
+      jsonb_build_object('name', n.name, 'role', case n.role when 'admin' then '관리자' else '일반' end, 'active', case when n.active then '사용' else '사용 안 함(승인 대기)' end),
+      '{"name":"이름","role":"권한","active":"상태"}') into v_detail
+    from public.profiles n where n.id = p_id;
+  if v_detail is not null then perform public._audit('사용자', p_id::text, coalesce(old.name,'') || ' (' || coalesce(old.email,'') || ')', '수정', v_detail); end if;
 end $$;
 
 create or replace function public.update_my_name(p_name text) returns void
 language plpgsql security definer set search_path = public as $$
+declare v_old text;
 begin
   if coalesce(trim(p_name),'') = '' then raise exception '이름을 입력하세요.'; end if;
+  select name into v_old from public.profiles where id = auth.uid();
   update public.profiles set name = trim(p_name) where id = auth.uid();
+  if v_old is distinct from trim(p_name) then
+    perform public._audit('사용자', auth.uid()::text, trim(p_name), '이름 변경', '이름: ' || coalesce(v_old,'') || ' → ' || trim(p_name));
+  end if;
 end $$;
 
 create or replace function public.set_setting(p_key text, p_value jsonb) returns void
 language plpgsql security definer set search_path = public as $$
+declare v_old jsonb;
 begin
   perform public._require_admin();
+  select value into v_old from public.settings where key = p_key;
   insert into public.settings(key, value) values (p_key, p_value)
   on conflict (key) do update set value = excluded.value;
+  if v_old is distinct from p_value then
+    perform public._audit('설정', p_key, case p_key when 'expiry_warn_days' then '유효기간 임박 기준(일)' else p_key end, '수정',
+      coalesce(v_old #>> '{}', '(없음)') || ' → ' || (p_value #>> '{}'));
+  end if;
+end $$;
+
+-- ---------- 분류 관리 (관리자) ---------------------------------------
+
+-- p = { old_name?, name, sort_order?, active? }  old_name 이 있으면 이름 변경(제품·주문에 자동 반영)
+create or replace function public.save_category(p jsonb) returns text
+language plpgsql security definer set search_path = public as $$
+declare v_old text := nullif(trim(p->>'old_name'),''); v_name text := trim(coalesce(p->>'name','')); o public.categories; v_detail text;
+begin
+  perform public._require_admin();
+  if v_name = '' then raise exception '분류 이름을 입력하세요.'; end if;
+  begin
+    if v_old is null then
+      insert into public.categories(name, sort_order)
+      values (v_name, coalesce(nullif(p->>'sort_order','')::int, (select coalesce(max(sort_order), 0) + 10 from public.categories)));
+      perform public._audit('분류', v_name, v_name, '추가', '대분류');
+    else
+      select * into o from public.categories where name = v_old for update;
+      if o.name is null then raise exception '분류를 찾을 수 없습니다.'; end if;
+      update public.categories set name = v_name, sort_order = coalesce(nullif(p->>'sort_order','')::int, sort_order),
+        active = coalesce((p->>'active')::boolean, active) where name = v_old;   -- 제품·세부분류는 on update cascade
+      if v_name <> v_old then update public.orders set category = v_name where category = v_old; end if;
+      v_detail := public._diff(jsonb_build_object('name', o.name, 'active', case when o.active then '사용' else '숨김' end),
+                               jsonb_build_object('name', v_name, 'active', case when coalesce((p->>'active')::boolean, o.active) then '사용' else '숨김' end),
+                               '{"name":"이름","active":"상태"}');
+      if v_detail is not null then perform public._audit('분류', v_name, v_name, '수정', v_detail); end if;
+    end if;
+  exception when unique_violation then
+    raise exception '같은 이름의 분류가 이미 있습니다.';
+  end;
+  return v_name;
+end $$;
+
+-- p = { id?, category, name, sort_order?, active? }
+create or replace function public.save_subcategory(p jsonb) returns bigint
+language plpgsql security definer set search_path = public as $$
+declare v_id bigint := nullif(p->>'id','')::bigint; v_name text := trim(coalesce(p->>'name','')); o public.subcategories; v_detail text;
+begin
+  perform public._require_admin();
+  if v_name = '' then raise exception '세부분류 이름을 입력하세요.'; end if;
+  begin
+    if v_id is null then
+      if not exists (select 1 from public.categories where name = p->>'category') then raise exception '대분류를 찾을 수 없습니다.'; end if;
+      insert into public.subcategories(category, name, sort_order)
+      values (p->>'category', v_name, coalesce(nullif(p->>'sort_order','')::int,
+              (select coalesce(max(sort_order), 0) + 10 from public.subcategories where category = p->>'category')))
+      returning id into v_id;
+      perform public._audit('분류', p->>'category' || ' > ' || v_name, p->>'category' || ' > ' || v_name, '추가', '세부분류');
+    else
+      select * into o from public.subcategories where id = v_id for update;
+      if o.id is null then raise exception '세부분류를 찾을 수 없습니다.'; end if;
+      update public.subcategories set name = v_name, sort_order = coalesce(nullif(p->>'sort_order','')::int, sort_order),
+        active = coalesce((p->>'active')::boolean, active) where id = v_id;
+      if v_name <> o.name then update public.products set subcategory = v_name where category = o.category and subcategory = o.name; end if;
+      v_detail := public._diff(jsonb_build_object('name', o.name, 'active', case when o.active then '사용' else '숨김' end),
+                               jsonb_build_object('name', v_name, 'active', case when coalesce((p->>'active')::boolean, o.active) then '사용' else '숨김' end),
+                               '{"name":"이름","active":"상태"}');
+      if v_detail is not null then perform public._audit('분류', o.category || ' > ' || v_name, o.category || ' > ' || v_name, '수정', v_detail); end if;
+    end if;
+  exception when unique_violation then
+    raise exception '같은 대분류 안에 같은 이름의 세부분류가 이미 있습니다.';
+  end;
+  return v_id;
+end $$;
+
+-- 사용 중이면 숨김, 아니면 삭제
+create or replace function public.delete_category(p_name text) returns text
+language plpgsql security definer set search_path = public as $$
+begin
+  perform public._require_admin();
+  if exists (select 1 from public.products where category = p_name) or exists (select 1 from public.orders where category = p_name) then
+    update public.categories set active = false where name = p_name;
+    perform public._audit('분류', p_name, p_name, '숨김', '사용 중이라 숨김 처리');
+    return 'hidden';
+  end if;
+  delete from public.subcategories where category = p_name;
+  delete from public.categories where name = p_name;
+  perform public._audit('분류', p_name, p_name, '삭제', '');
+  return 'deleted';
+end $$;
+
+create or replace function public.delete_subcategory(p_id bigint) returns text
+language plpgsql security definer set search_path = public as $$
+declare o public.subcategories;
+begin
+  perform public._require_admin();
+  select * into o from public.subcategories where id = p_id;
+  if o.id is null then raise exception '세부분류를 찾을 수 없습니다.'; end if;
+  if exists (select 1 from public.products where category = o.category and subcategory = o.name) then
+    update public.subcategories set active = false where id = p_id;
+    perform public._audit('분류', o.category || ' > ' || o.name, o.category || ' > ' || o.name, '숨김', '사용 중이라 숨김 처리');
+    return 'hidden';
+  end if;
+  delete from public.subcategories where id = p_id;
+  perform public._audit('분류', o.category || ' > ' || o.name, o.category || ' > ' || o.name, '삭제', '');
+  return 'deleted';
+end $$;
+
+create or replace function public.list_categories() returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+begin
+  perform public._me();
+  return public._categories_json();
+end $$;
+
+-- 변경 기록 조회 (모든 사용자 열람 가능)
+create or replace function public.list_audit(p_entity text default null, p_entity_id text default null,
+  p_from date default null, p_to date default null, p_limit int default 500) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+begin
+  perform public._me();
+  return coalesce((
+    select jsonb_agg(x order by (x->>'id')::bigint desc) from (
+      select jsonb_build_object('id', a.id, 'created_at', a.created_at, 'entity', a.entity, 'entity_id', a.entity_id,
+               'entity_label', a.entity_label, 'action', a.action, 'detail', a.detail,
+               'user_name', (select name from public.profiles where id = a.user_id)) as x
+      from public.audit_log a
+      where (p_entity is null or a.entity = p_entity) and (p_entity_id is null or a.entity_id = p_entity_id)
+        and (p_from is null or a.created_at >= p_from) and (p_to is null or a.created_at < p_to + 1)
+      order by a.id desc
+      limit greatest(1, least(coalesce(p_limit, 500), 20000))
+    ) q), '[]');
 end $$;
 
 -- ---------- 실행 권한: 로그인 사용자만 ------------------------------
@@ -1091,3 +1353,5 @@ revoke execute on function public.handle_new_user() from authenticated;
 revoke execute on function public._fefo_candidates(bigint,text,bigint) from authenticated;
 revoke execute on function public._tx_immutable() from authenticated;
 revoke execute on function public._order_event(bigint,text,text) from authenticated;
+revoke execute on function public._audit(text,text,text,text,text) from authenticated;
+revoke execute on function public._categories_json() from authenticated;

@@ -1,9 +1,8 @@
 // 공통 UI 도우미
 export const store = {
-  api: null, me: null, locations: [], settings: {}, alertCount: 0,
+  api: null, me: null, locations: [], settings: {}, alertCount: 0, categories: [],
 };
 
-export const CATEGORIES = ['시약', '소모품', '시료', '기타'];
 export const STATUSES = ['미개봉', '개봉', '사용중', '소분', '보류', '폐기대기'];
 export const TX_TYPES = ['입고', '출고', '이동', '소분', '상태변경', '실사조정', '폐기'];
 
@@ -143,8 +142,53 @@ export function options(list, selected, blank) {
 
 export async function refreshBootstrap() {
   const b = await store.api.rpc('bootstrap');
-  store.me = b.me; store.locations = b.locations || []; store.settings = b.settings || {};
+  store.me = b.me; store.locations = b.locations || []; store.settings = b.settings || {}; store.categories = b.categories || [];
   return b;
+}
+
+// ---------- 분류 (대분류 + 선택 세부분류, 관리자가 편집) ----------
+export function categoryNames(includeHidden = false) {
+  return store.categories.filter((c) => includeHidden || c.active).map((c) => c.name);
+}
+export function subNames(cat, includeHidden = false) {
+  return (store.categories.find((c) => c.name === cat)?.subs || []).filter((s) => includeHidden || s.active).map((s) => s.name);
+}
+export function catTag(cat, sub) {
+  return `<span class="tag">${esc(cat)}${sub ? `<span class="tag-sub"> · ${esc(sub)}</span>` : ''}</span>`;
+}
+export const catText = (cat, sub) => (sub ? `${cat} · ${sub}` : cat || '');
+// 필터: '' 전체 / 'c:대분류' / 's:대분류|세부분류'
+export function categoryFilterOptions(selected = '') {
+  return `<option value="">전체 분류</option>` + store.categories.filter((c) => c.active).map((c) =>
+    `<option value="c:${esc(c.name)}" ${selected === `c:${c.name}` ? 'selected' : ''}>${esc(c.name)}</option>` +
+    c.subs.filter((s) => s.active).map((s) => `<option value="s:${esc(c.name)}|${esc(s.name)}" ${selected === `s:${c.name}|${s.name}` ? 'selected' : ''}>　└ ${esc(s.name)}</option>`).join('')).join('');
+}
+export function matchCategory(filter, cat, sub) {
+  if (!filter) return true;
+  if (filter.startsWith('c:')) return cat === filter.slice(2);
+  const [c, s] = filter.slice(2).split('|');
+  return cat === c && sub === s;
+}
+// 제품 폼용: 대분류 select + 세부분류 select(선택). bindCategorySelects 로 연동
+export function categorySelects(cat, sub, { catName = 'category', subName = 'subcategory', required = true } = {}) {
+  const cats = categoryNames();
+  if (cat && !cats.includes(cat)) cats.push(cat); // 숨김 처리된 분류를 쓰는 기존 제품
+  const current = cat || cats[0];
+  return `
+    <label>분류 ${required ? '*' : ''}<select name="${catName}" ${required ? 'required' : ''}>${cats.map((c) => `<option ${c === current ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
+    <label>세부분류 <small class="muted">(선택)</small><select name="${subName}">${subOptions(current, sub)}</select></label>`;
+}
+function subOptions(cat, sub) {
+  const subs = subNames(cat);
+  if (sub && !subs.includes(sub)) subs.push(sub);
+  return `<option value="">(없음)</option>` + subs.map((s) => `<option ${s === sub ? 'selected' : ''}>${esc(s)}</option>`).join('');
+}
+export function bindCategorySelects(root, { catName = 'category', subName = 'subcategory' } = {}) {
+  const c = root.querySelector(`[name=${catName}]`), s = root.querySelector(`[name=${subName}]`);
+  if (!c || !s) return;
+  const sync = () => { s.innerHTML = subOptions(c.value, ''); s.disabled = !subNames(c.value).length; };
+  c.addEventListener('change', sync);
+  s.disabled = !subNames(c.value).length && !s.value;
 }
 
 export async function refreshAlertBadge() {

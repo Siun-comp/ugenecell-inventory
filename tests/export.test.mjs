@@ -51,8 +51,9 @@ test('현재 재고: 요약·위치순 상세(실사칸)·제품별 합계, 맑�
   assert.equal(ws.getRow(4).getCell(1).fill.fgColor.argb, 'FFFDECEE', '만료 행 빨강');
   assert.equal(ws.pageSetup.orientation, 'landscape');
   const totals = wb.getWorksheet('제품별 합계');
-  const mm = totals.getRows(4, totals.rowCount - 3).find((r) => r.getCell(2).value === '마스터믹스');
-  assert.equal(mm.getCell(9).value, '부족');
+  const th = totals.getRow(3).values;
+  const mm = totals.getRows(4, totals.rowCount - 3).find((r) => r.getCell(th.indexOf('제품명')).value === '마스터믹스');
+  assert.equal(mm.getCell(th.indexOf('상태')).value, '부족');
 });
 
 test('제품 / 기록 / 주문 / 경고 / 전체 백업 내보내기', async () => {
@@ -67,7 +68,7 @@ test('제품 / 기록 / 주문 / 경고 / 전체 백업 내보내기', async () 
     for (const ws of wb.worksheets.filter((w) => w.name !== '요약')) assert.equal(ws.views[0].ySplit, 3, `${prefix} ${ws.name} 틀 고정`);
   }
   const bk = await open('재고관리_백업_');
-  assert.deepEqual(bk.worksheets.map((w) => w.name), ['요약', '제품', '재고', '기록', '주문', '보관위치']);
+  assert.deepEqual(bk.worksheets.map((w) => w.name), ['요약', '제품', '재고', '기록', '주문', '변경 이력', '보관위치']);
   const tx = (await open('입출고기록_')).worksheets[0];
   assert.ok(tx.getRow(4).getCell(1).value instanceof Date, '일시는 날짜시간 형식');
   const od = (await open('주문목록_')).worksheets[0];
@@ -82,7 +83,13 @@ test('일괄등록 양식: 맑은 고딕(빈 입력칸 포함), 드롭다운, �
   assert.equal(ws.getCell('A300').font?.name, '맑은 고딕', '드롭다운 입력칸');
   for (let c = 1; c <= ws.columnCount; c++) assert.equal(ws.getColumn(c).font?.name, '맑은 고딕', `${c}열 기본 글꼴`);
   assert.equal(ws.views[0].ySplit, 1);
-  assert.match(ws.getCell('J2').dataValidation.formulae[0], /보관위치/);
+  const th = ws.getRow(1).values;
+  assert.match(ws.getCell(2, th.indexOf('보관위치')).dataValidation.formulae[0], /보관위치/);
+  assert.match(ws.getCell(2, th.indexOf('분류 (필수)')).dataValidation.formulae[0], /'분류'!/);
+  assert.match(ws.getCell(2, th.indexOf('세부분류')).dataValidation.formulae[0], /'분류'!\$D/);
+  const cs = wb.getWorksheet('분류');
+  assert.deepEqual(cs.getColumn(1).values.slice(2), ['시약', '소모품', '시료', '기타']);
+  assert.deepEqual(cs.getColumn(4).values.slice(2), ['검체', '표준물질', '대조물질', '간섭물질']);
   assert.deepEqual(wb.getWorksheet('보관위치').getColumn(1).values.slice(2), ['냉동고', '냉동고 > 1칸', '상온 선반']);
 });
 

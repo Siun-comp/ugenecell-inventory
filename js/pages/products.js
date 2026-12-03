@@ -1,7 +1,8 @@
 // 제품 목록 (제품별 총 재고 / 최소재고)
-import { store, esc, $, fmtQty, fmtDateTime, options, CATEGORIES, debounce, expiryBadge, statusBadge, locationPath, modal } from '../ui.js';
+import { store, esc, $, fmtQty, fmtDateTime, options, categoryFilterOptions, matchCategory, catTag, debounce, expiryBadge, statusBadge, locationPath, modal } from '../ui.js';
 import { icon } from '../icons.js';
 import { openOrderRequest } from './orders.js';
+import { auditList } from './history.js';
 import { openFefoIssue, openProductModal, actionSelect, runAction } from '../actions.js';
 
 const state = { q: '', category: '', low: false, inactive: false };
@@ -11,7 +12,7 @@ export async function render(root) {
     <section class="card">
       <div class="toolbar">
         <input id="p-q" type="search" placeholder="제품명, 회사, Cat#, CAS 검색" value="${esc(state.q)}">
-        <select id="p-cat">${options(CATEGORIES, state.category, '전체 분류')}</select>
+        <select id="p-cat">${categoryFilterOptions(state.category)}</select>
         <label class="check"><input type="checkbox" id="p-low" ${state.low ? 'checked' : ''}> 부족만</label>
         <label class="check"><input type="checkbox" id="p-inactive" ${state.inactive ? 'checked' : ''}> 미사용 포함</label>
         <button class="btn primary" id="p-new">${icon('plus', 16)} 새 제품</button>
@@ -28,14 +29,14 @@ export async function render(root) {
   const isLow = (p) => p.min_stock > 0 && p.total <= p.min_stock;
   const draw = () => {
     const q = state.q.trim().toLowerCase();
-    const list = rows.filter((p) => (state.inactive || p.active) && (!state.category || p.category === state.category) &&
+    const list = rows.filter((p) => (state.inactive || p.active) && matchCategory(state.category, p.category, p.subcategory) &&
       (!state.low || isLow(p)) &&
-      (!q || [p.name, p.company, p.cat_no, p.cas_no, p.spec].some((v) => String(v || '').toLowerCase().includes(q))));
+      (!q || [p.name, p.company, p.cat_no, p.cas_no, p.spec, p.category, p.subcategory, p.gtin].some((v) => String(v || '').toLowerCase().includes(q))));
     $('#p-count').textContent = `${list.length}개 제품`;
     $('#p-table tbody').innerHTML = list.length ? list.map((p) => `
       <tr data-id="${p.id}" class="clickable ${p.active ? '' : 'inactive'}">
-        <td class="hide-card"><span class="tag">${esc(p.category)}</span></td>
-        <td class="card-title"><span class="tag show-card">${esc(p.category)}</span> <b>${esc(p.name)}</b>${p.hazard ? ` <span class="badge red" title="유해성">${esc(p.hazard)}</span>` : ''}${p.active ? '' : ' <span class="badge gray">미사용</span>'}</td>
+        <td class="hide-card">${catTag(p.category, p.subcategory)}</td>
+        <td class="card-title"><span class="show-card">${catTag(p.category, p.subcategory)}</span> <b>${esc(p.name)}</b>${p.hazard ? ` <span class="badge red" title="유해성">${esc(p.hazard)}</span>` : ''}${p.active ? '' : ' <span class="badge gray">미사용</span>'}</td>
         <td data-label="회사">${esc(p.company)}</td><td data-label="Cat#">${esc(p.cat_no)}</td><td data-label="규격" class="small">${esc(p.spec)}</td>
         <td data-label="총 재고" class="num ${isLow(p) ? 'low' : ''}"><b>${fmtQty(p.total)}</b> ${esc(p.unit)}</td>
         <td data-label="최소" class="num muted">${p.min_stock > 0 ? fmtQty(p.min_stock) : '-'}</td>
@@ -59,17 +60,21 @@ export async function render(root) {
 
 // 제품 상세: 정보 + 위치별 재고 + 최근 기록
 export async function showProduct(p) {
-  const [stock, tx] = await Promise.all([
+  const [stock, tx, pAudit, lotAudit] = await Promise.all([
     store.api.rpc('list_stock'),
     store.api.rpc('list_transactions', { p_product: p.id, p_limit: 30 }),
+    store.api.rpc('list_audit', { p_entity: '제품', p_entity_id: String(p.id), p_limit: 200 }),
+    store.api.rpc('list_audit', { p_entity: 'Lot', p_limit: 2000 }),
   ]);
   const mine = stock.filter((s) => s.product_id === p.id);
+  const lotIds = new Set(mine.map((s) => String(s.lot_id)));
+  const audits = [...pAudit, ...lotAudit.filter((a) => lotIds.has(a.entity_id))].sort((a, b) => b.id - a.id);
   let changed = false;
   await modal({
     title: p.name, wide: true, cancelLabel: '닫기',
     body: `
       <div class="summary">
-        <span class="tag">${esc(p.category)}</span> ${esc(p.company)} · Cat# <b>${esc(p.cat_no)}</b>${p.spec ? ' · ' + esc(p.spec) : ''}<br>
+        ${catTag(p.category, p.subcategory)} ${esc(p.company)} · Cat# <b>${esc(p.cat_no)}</b>${p.spec ? ' · ' + esc(p.spec) : ''}<br>
         ${p.cas_no ? `CAS ${esc(p.cas_no)} · ` : ''}${p.hazard ? `유해성 <b>${esc(p.hazard)}</b> · ` : ''}
         총 재고 <b>${fmtQty(p.total)} ${esc(p.unit)}</b>${p.min_stock > 0 ? ` / 최소 ${fmtQty(p.min_stock)}` : ''}
         ${p.description ? `<div class="muted">${esc(p.description)}</div>` : ''}
@@ -88,7 +93,8 @@ export async function showProduct(p) {
       <ul class="list small">${tx.length ? tx.map((t) => `<li><span class="badge gray">${esc(t.type)}</span> ${fmtQty(t.qty)} ${esc(t.unit)}${t.type === '소분' ? ` → ${fmtQty(t.child_qty)} ${esc(t.child_unit)}` : ''}
         ${t.from_path ? esc(t.from_path) : ''}${t.to_path && t.to_path !== t.from_path ? ' → ' + esc(t.to_path) : ''}
         ${t.note ? `<span class="muted">· ${esc(t.note)}</span>` : ''}<br><span class="muted">${fmtDateTime(t.created_at)} · ${esc(t.user_name)}</span></li>`).join('')
-        : '<li class="muted">기록 없음</li>'}</ul>`,
+        : '<li class="muted">기록 없음</li>'}</ul>
+      <details class="audit-box"><summary>변경 이력 (${audits.length}건) <span class="muted small">제품 정보·Lot 수정</span></summary>${auditList(audits.slice(0, 30), { showEntity: true })}</details>`,
     onOpen: (dlg) => {
       dlg.querySelector('#pd-again').addEventListener('click', () => { dlg.close(); location.hash = `#/receive?product=${p.id}`; });
       dlg.querySelector('#pd-order').addEventListener('click', async () => { if (await openOrderRequest({ product_id: p.id })) dlg.close(); });

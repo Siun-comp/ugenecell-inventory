@@ -1,5 +1,5 @@
 // 엑셀 일괄등록 / 내보내기
-import { store, esc, $, fmtQty, fmtDate, CATEGORIES, STATUSES, loadXLSX, downloadXlsx, toast, refreshBootstrap, refreshAlertBadge, locationPath, locationTree, confirmBox } from '../ui.js';
+import { store, esc, $, fmtQty, fmtDate, categoryNames, subNames, STATUSES, loadXLSX, downloadXlsx, toast, refreshBootstrap, refreshAlertBadge, locationPath, locationTree, confirmBox } from '../ui.js';
 import { exportStock, exportProducts, exportBackup } from '../exports.js';
 import { loadExcelJS, applyFont, saveWorkbook } from '../xlsx.js';
 
@@ -36,7 +36,7 @@ export async function downloadTemplate() {
   wb.creator = 'UGENECELL 재고관리';
 
   // 1) 입고목록 (첫 시트 = 업로드 시 읽는 시트)
-  const WIDTH = { category: 10, name: 34, company: 18, cat_no: 16, unit: 8, qty: 8, lot_no: 14, expiry_date: 13, status: 11, location: 30,
+  const WIDTH = { category: 10, subcategory: 12, name: 34, company: 18, cat_no: 16, unit: 8, qty: 8, lot_no: 14, expiry_date: 13, status: 11, location: 30,
     spec: 14, cas_no: 12, hazard: 12, description: 24, min_stock: 10, note: 20, gtin: 17 };
   const ws = wb.addWorksheet('입고목록', { views: [{ state: 'frozen', ySplit: 1, xSplit: 2 }], properties: { tabColor: { argb: BRAND } } });
   ws.columns = COLUMNS.map(([label, key, req]) => ({ header: headerText(label, req), key, width: (WIDTH[key] || 12) + (req ? 4 : 0) }));
@@ -57,7 +57,13 @@ export async function downloadTemplate() {
   ws.getColumn(col('expiry_date')).numFmt = 'yyyy-mm-dd';
   for (const k of ['gtin', 'cat_no', 'lot_no']) ws.getColumn(col(k)).numFmt = '@';
   const validate = (key, v) => { for (let r = 2; r <= ROWS + 1; r++) ws.getCell(`${letter(key)}${r}`).dataValidation = v; };
-  validate('category', { type: 'list', allowBlank: true, formulae: [`"${CATEGORIES.join(',')}"`], showErrorMessage: true, errorTitle: '분류', error: `${CATEGORIES.join(' / ')} 중에서 고르세요.` });
+  const cats = categoryNames();
+  const allSubs = [...new Set(cats.flatMap((c) => subNames(c)))];
+  validate('category', { type: 'list', allowBlank: true, formulae: [`'분류'!$A$2:$A$${cats.length + 1}`], showErrorMessage: true, errorTitle: '분류', error: `${cats.join(' / ')} 중에서 고르세요. (분류 추가는 앱의 관리 > 분류)` });
+  if (allSubs.length) {
+    validate('subcategory', { type: 'list', allowBlank: true, formulae: [`'분류'!$D$2:$D$${allSubs.length + 1}`], showErrorMessage: true, errorStyle: 'warning',
+      errorTitle: '세부분류', error: '목록에 없는 세부분류입니다. 비워 두거나 "분류" 시트에서 확인하세요.' });
+  }
   validate('status', { type: 'list', allowBlank: true, formulae: [`"${STATUSES.join(',')}"`], showErrorMessage: true, errorTitle: '관리상태', error: `${STATUSES.join(' / ')} 중에서 고르세요.` });
   if (locs.length) {
     validate('location', { type: 'list', allowBlank: true, formulae: [`'보관위치'!$A$2:$A$${locs.length + 1}`], showErrorMessage: true,
@@ -69,10 +75,14 @@ export async function downloadTemplate() {
   ws.getCell(`${letter('location')}1`).note = '드롭다운에서 고르거나, "상위 > 하위" 형식으로 입력하면 새 위치가 생성됩니다.';
   ws.getCell(`${letter('qty')}1`).note = '0이면 제품만 등록하고 입고하지 않습니다.';
 
-  // 2) 보관위치
+  // 2) 분류: A 대분류 / B 선택 가능한 세부분류 / D 세부분류 드롭다운 목록
+  const cs = simpleSheet(wb, '분류', [['대분류', 'cat', 14], ['이 대분류의 세부분류 (선택)', 'subs', 44], ['', 'gap', 3], ['세부분류 (드롭다운용)', 'sub', 20]],
+    cats.map((c) => ({ cat: c, subs: subNames(c).join(' / ') })), { color: 'FF01ACEE' });
+  allSubs.forEach((x, i) => { cs.getCell(i + 2, 4).value = x; });
+  // 3) 보관위치
   simpleSheet(wb, '보관위치', [['보관위치 (현재 설정된 목록)', 'path', 44]], locs.map((path) => ({ path })), { color: 'FF01ACEE' });
-  // 3) 등록된 제품
-  simpleSheet(wb, '등록된 제품', [['분류', 'category', 9], ['제품명', 'name', 34], ['회사', 'company', 18], ['Cat#', 'cat_no', 16],
+  // 4) 등록된 제품
+  simpleSheet(wb, '등록된 제품', [['분류', 'category', 9], ['세부분류', 'subcategory', 11], ['제품명', 'name', 34], ['회사', 'company', 18], ['Cat#', 'cat_no', 16],
     ['단위', 'unit', 8], ['규격/농도', 'spec', 14], ['GTIN', 'gtin', 17], ['현재 재고', 'total', 10]],
     products.filter((p) => p.active).map((p) => ({ ...p, total: Math.round(Number(p.total) * 1000) / 1000 })), { color: 'FF01ACEE' });
   // 4) 작성예시
@@ -80,14 +90,15 @@ export async function downloadTemplate() {
   const ex = simpleSheet(wb, '작성예시', COLUMNS.map(([label, key, req]) => [headerText(label, req), key, (WIDTH[key] || 12) + (req ? 4 : 0)]), [
     { category: '시약', name: 'TaqMan Fast Advanced Master Mix', company: 'Thermo Fisher', cat_no: '4444557', unit: '병', qty: 3, lot_no: 'A1234', expiry_date: new Date(2027, 2, 31), status: '미개봉', location: loc0, spec: '5 mL', min_stock: 2 },
     { category: '소모품', name: 'Filter tip 200 µL', company: 'Axygen', cat_no: 'TF-200-R-S', unit: 'rack', qty: 10, status: '미개봉', location: loc1, spec: '96/rack', min_stock: 5 },
-    { category: '시료', name: '양성 대조 DNA', company: '자체', cat_no: 'PC-2026-01', unit: 'tube', qty: 12, status: '소분', location: loc0, spec: '100 µL', description: '환자정보 입력 금지', min_stock: 0 },
+    { category: '시료', subcategory: subNames('시료').includes('대조물질') ? '대조물질' : '', name: '양성 대조 DNA', company: '자체', cat_no: 'PC-2026-01', unit: 'tube', qty: 12, status: '소분', location: loc0, spec: '100 µL', description: '환자정보 입력 금지', min_stock: 0 },
   ], { color: 'FFB0BCC8', required: COLUMNS.map(([, , req], i) => (req ? i + 1 : 0)).filter(Boolean) });
   ex.getColumn(col('expiry_date')).numFmt = 'yyyy-mm-dd';
   // 5) 작성방법
   const guide = simpleSheet(wb, '작성방법', [['항목', 'k', 22], ['설명', 'v', 90]], [
     ['사용법', '"입고목록" 시트에 바로 입력하세요. 제목행은 고정되어 있고, 분류·관리상태·보관위치는 셀을 누르면 드롭다운이 나옵니다.'],
     ['색 표시', '주황색 제목 + 연한 노란 칸 = 필수 입력 / 파란색 제목 + 흰 칸 = 선택 입력'],
-    ['분류 (필수)', CATEGORIES.join(' / ')],
+    ['분류 (필수)', categoryNames().join(' / ') + '  (분류 추가·이름 변경은 앱의 관리 > 분류, "분류" 시트 참고)'],
+    ['세부분류 (선택)', '필요할 때만 입력, 평소에는 비워 두기. 대분류에 속한 세부분류만 가능 (예: 시료 > 표준물질)'],
     ['제품명·회사·Cat# (필수)', '회사+Cat# 조합으로 같은 제품을 구분합니다. 이미 있는 제품은 "등록된 제품" 시트에서 복사하면 중복 등록을 막을 수 있습니다. 시료는 회사=출처(예: 자체), Cat#=내부코드'],
     ['단위 (필수)', '병, kit, box, rack, tube 등. 최소재고의 기준 단위'],
     ['수량 (필수)', '입고 수량. 0이면 제품만 등록'],
@@ -110,7 +121,7 @@ export async function downloadTemplate() {
 
 // 엑셀 열 이름 ↔ 내부 필드
 const COLUMNS = [
-  ['분류', 'category', true], ['제품명', 'name', true], ['회사', 'company', true], ['Cat#', 'cat_no', true],
+  ['분류', 'category', true], ['세부분류', 'subcategory'], ['제품명', 'name', true], ['회사', 'company', true], ['Cat#', 'cat_no', true],
   ['단위', 'unit', true], ['수량', 'qty', true], ['Lot', 'lot_no'], ['유효기간', 'expiry_date'], ['관리상태', 'status'],
   ['보관위치', 'location'], ['규격/농도', 'spec'], ['CAS', 'cas_no'], ['유해성', 'hazard'], ['설명', 'description'],
   ['최소재고', 'min_stock'], ['비고', 'note'], ['GTIN', 'gtin'],
@@ -145,7 +156,9 @@ function toDate(v) {
 function validate(r) {
   const errs = [];
   for (const [label, key, req] of COLUMNS) if (req && (r[key] === '' || r[key] === undefined)) errs.push(`${label} 누락`);
-  if (r.category && !CATEGORIES.includes(r.category)) errs.push(`분류는 ${CATEGORIES.join('/')} 중 하나`);
+  const cats = categoryNames();
+  if (r.category && !cats.includes(r.category)) errs.push(`분류는 ${cats.join('/')} 중 하나`);
+  if (r.subcategory && r.category && cats.includes(r.category) && !subNames(r.category).includes(r.subcategory)) errs.push(`"${r.category}"에 "${r.subcategory}" 세부분류 없음`);
   if (r.status && !STATUSES.includes(r.status)) errs.push(`관리상태는 ${STATUSES.join('/')} 중 하나`);
   if (r.qty !== '' && (isNaN(Number(r.qty)) || Number(r.qty) < 0)) errs.push('수량은 0 이상 숫자');
   if (r.min_stock !== '' && isNaN(Number(r.min_stock))) errs.push('최소재고는 숫자');
@@ -197,12 +210,13 @@ export async function render(root) {
       const hi = aoa.findIndex((row) => row.filter((c) => headerKey(c)).length >= 3);
       if (hi < 0) throw new Error('첫 시트에서 제목 행(분류, 제품명, 회사, Cat# …)을 찾지 못했습니다. 양식을 사용해 주세요.');
       const keys = aoa[hi].map(headerKey);
-      const rows = aoa.slice(hi + 1)
-        .filter((row) => row.some((c) => String(c).trim() !== ''))
-        .map((row) => {
+      const rows = aoa.slice(hi + 1).map((row, k) => [row, hi + 2 + k])
+        .filter(([row]) => row.some((c) => String(c).trim() !== ''))
+        .map(([row, excelRow]) => {
           const r = Object.fromEntries(COLUMNS.map(([, k]) => [k, '']));
           keys.forEach((k, i) => { if (k) r[k] = k === 'expiry_date' && typeof row[i] === 'number' ? row[i] : String(row[i] ?? '').trim(); });
           r.expiry_date = toDate(r.expiry_date);
+          r._row = excelRow;
           if (r.qty === '') r.qty = '0';
           return r;
         });
@@ -218,26 +232,31 @@ export async function render(root) {
   const preview = (rows, name) => {
     const checked = rows.map((r) => ({ r, errs: validate(r) }));
     const bad = checked.filter((c) => c.errs.length).length;
+    const good = rows.length - bad;
     $('#x-preview').innerHTML = `
       <div class="row-between"><h3>${esc(name)} · ${rows.length}행 ${bad ? `<span class="badge red">오류 ${bad}행</span>` : '<span class="badge green">오류 없음</span>'}</h3>
-        <button class="btn primary" id="x-import" ${bad || !rows.length ? 'disabled' : ''}>${rows.length}행 등록</button></div>
-      ${bad ? '<p class="hint">오류가 있는 행을 엑셀에서 고친 뒤 다시 올려 주세요.</p>' : ''}
+        <button class="btn primary" id="x-import" ${!good ? 'disabled' : ''}>${bad ? `오류 ${bad}행 빼고 ${good}행 등록` : `${good}행 등록`}</button></div>
+      ${bad ? '<p class="hint">빨간 행은 등록되지 않습니다. 나머지를 먼저 등록하고, 오류 행은 엑셀에서 고친 뒤 그 행만 다시 올리면 됩니다.</p>' : ''}
       <div class="table-wrap tall"><table class="table compact">
-        <thead><tr><th>#</th><th>분류</th><th>제품명</th><th>회사</th><th>Cat#</th><th class="num">수량</th><th>단위</th><th>Lot</th><th>유효기간</th><th>보관위치</th><th>확인</th></tr></thead>
-        <tbody>${checked.map(({ r, errs }, i) => `<tr class="${errs.length ? 'err' : ''}">
-          <td>${i + 1}</td><td>${esc(r.category)}</td><td>${esc(r.name)}</td><td>${esc(r.company)}</td><td>${esc(r.cat_no)}</td>
+        <thead><tr><th>행</th><th>분류</th><th>제품명</th><th>회사</th><th>Cat#</th><th class="num">수량</th><th>단위</th><th>Lot</th><th>유효기간</th><th>보관위치</th><th>확인</th></tr></thead>
+        <tbody>${checked.map(({ r, errs }) => `<tr class="${errs.length ? 'err' : ''}">
+          <td>${r._row}</td><td>${esc(r.category)}${r.subcategory ? `<div class="muted small">${esc(r.subcategory)}</div>` : ''}</td><td>${esc(r.name)}</td><td>${esc(r.company)}</td><td>${esc(r.cat_no)}</td>
           <td class="num">${esc(r.qty)}</td><td>${esc(r.unit)}</td><td>${esc(r.lot_no)}</td><td>${esc(r.expiry_date)}</td><td class="small">${esc(r.location)}</td>
           <td class="small">${errs.length ? `<span class="low">${esc(errs.join(', '))}</span>` : '✔'}</td></tr>`).join('')}</tbody>
       </table></div>`;
     $('#x-import')?.addEventListener('click', async (e) => {
-      if (!await confirmBox('일괄 등록', `${rows.length}행을 등록합니다. 하나라도 실패하면 전체가 취소됩니다.`)) return;
+      const msg = `${good}행을 등록합니다.${bad ? ` 오류 ${bad}행은 제외됩니다.` : ''}<br><span class="muted small">등록 중 문제가 생긴 행도 건너뛰고 결과에 표시합니다.</span>`;
+      if (!await confirmBox('일괄 등록', msg)) return;
       e.target.disabled = true;
       try {
-        const payload = rows.map((r) => ({ ...r, qty: Number(r.qty || 0), min_stock: r.min_stock === '' ? 0 : Number(r.min_stock), status: r.status || '미개봉' }));
-        const res = await store.api.rpc('import_rows', { rows: payload });
+        const payload = checked.filter((c) => !c.errs.length).map(({ r }) => ({ ...r, qty: Number(r.qty || 0), min_stock: r.min_stock === '' ? 0 : Number(r.min_stock), status: r.status || '미개봉', subcategory: r.subcategory || null }));
+        const res = await store.api.rpc('import_rows', { rows: payload, p_skip_errors: true });
         await refreshBootstrap(); refreshAlertBadge();
-        toast(`완료: 신규 제품 ${res.new_products}개, 입고 ${res.received}건`);
-        $('#x-preview').innerHTML = `<p class="ok-box">✔ ${res.rows}행 처리 완료 — 신규 제품 ${res.new_products}개, 입고 ${res.received}건. <a href="#/stock">재고 현황 보기</a></p>`;
+        const skipped = [...checked.filter((c) => c.errs.length).map(({ r, errs }) => ({ row: r._row, message: errs.join(', ') })), ...res.errors].sort((a, b) => a.row - b.row);
+        toast(`완료: ${res.ok}행 등록 (신규 제품 ${res.new_products}개, 입고 ${res.received}건)${skipped.length ? `, ${skipped.length}행 제외` : ''}`);
+        $('#x-preview').innerHTML = `<p class="ok-box">✔ ${res.ok}행 등록 — 신규 제품 ${res.new_products}개, 입고 ${res.received}건. <a href="#/stock">재고 현황 보기</a></p>
+          ${skipped.length ? `<div class="warn-box"><div><b>등록되지 않은 행 ${skipped.length}개</b> — 엑셀에서 고친 뒤 이 행들만 다시 올려 주세요.
+            <ul class="list small">${skipped.map((x) => `<li>${x.row}행: ${esc(x.message)}</li>`).join('')}</ul></div></div>` : ''}`;
       } catch (err) { toast(err.message, 'error'); e.target.disabled = false; }
     });
   };
