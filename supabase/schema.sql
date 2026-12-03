@@ -1547,6 +1547,17 @@ begin
     ) q), '[]');
 end $$;
 
+-- ---------- 자동 유지(keep-alive) ---------------------------------
+-- 무료 플랜은 1주일간 DB 활동이 없으면 일시정지됨. GitHub Actions 가 3일마다 호출(.github/workflows/keepalive.yml).
+-- 로그인 없이 호출 가능하지만 데이터는 돌려주지 않음 (정상 여부와 시각만).
+create or replace function public.keepalive() returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare n int;
+begin
+  select count(*) into n from public.locations;   -- 실제 DB 조회로 활동 기록
+  return jsonb_build_object('ok', true, 'at', now());
+end $$;
+
 -- ---------- 실행 권한: 로그인 사용자만 ------------------------------
 
 revoke execute on all functions in schema public from public, anon;
@@ -1562,3 +1573,5 @@ revoke execute on function public._tx_immutable() from authenticated;
 revoke execute on function public._order_event(bigint,text,text) from authenticated;
 revoke execute on function public._audit(text,text,text,text,text) from authenticated;
 revoke execute on function public._categories_json() from authenticated;
+-- 자동 유지 함수만 비로그인(anon) 호출 허용
+grant execute on function public.keepalive() to anon, authenticated;

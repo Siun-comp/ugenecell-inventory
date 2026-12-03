@@ -471,3 +471,17 @@ test('실사: 일치·미기록 사용(출고)·파손(실사조정)·추가 발
   await rejects(t.db.query(`update public.stocktakes set note = 'x'`), /수정하거나 삭제할 수 없습니다/);
   assert.ok(await t.ledgerOk());
 });
+
+test('자동 유지: 로그인 없이 keepalive 만 호출 가능, 데이터는 돌려주지 않음', async () => {
+  const t = await setupDb();
+  await t.loc('A');
+  await t.db.query(`select set_config('request.jwt.claim.sub', '', false)`);
+  await t.db.exec('set role anon');
+  try {
+    const r = (await t.db.query(`select public.keepalive() as r`)).rows[0].r;
+    assert.deepEqual(Object.keys(r).sort(), ['at', 'ok']);
+    assert.equal(r.ok, true);
+    await rejects(t.db.query(`select public.list_stock()`), /permission denied/);
+    await rejects(t.db.query(`select public.bootstrap()`), /permission denied/);
+  } finally { await t.db.exec('reset role'); }
+});
