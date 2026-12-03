@@ -389,3 +389,6 @@ dialog.modal .picker-list { position: static; margin-top: 4px; max-height: 220px
 .check-inline label { font-weight: 400; font-size: 12px; }
 .recent-list li { display: flex; gap: 10px; align-items: center; }
 label[hidden] { display: none; }
+.fefo-head { padding: 4px 6px 8px; }
+.fefo-table td.take { color: var(--brand); }
+.fefo-table td { white-space: normal; }

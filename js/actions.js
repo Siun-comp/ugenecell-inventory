@@ -1,5 +1,5 @@
 // 재고 작업 대화상자 (출고/이동/소분/상태변경/실사/폐기) 및 제품 등록/수정
-import { store, esc, fmtQty, modal, toast, locationOptions, locationPath, options, CATEGORIES, STATUSES, statusBadge, fmtDate, daysUntil, debounce } from './ui.js';
+import { store, esc, fmtQty, modal, toast, locationOptions, locationPath, options, CATEGORIES, STATUSES, statusBadge, fmtDate, daysUntil, debounce, expiryBadge } from './ui.js';
 import { icon } from './icons.js';
 import { attachProductPicker } from './picker.js';
 
@@ -130,7 +130,7 @@ export async function openFefoIssue(preset = {}) {
         <label>위치 제한 <small class="muted">(선택)</small><select name="location">${locationOptions('', { blank: '전체 위치' })}</select></label>
         <label>비고<input name="note" maxlength="200" placeholder="용도, 실험명 등"></label>
       </div>
-      <div id="fefo-plan" class="fefo-plan muted small">제품과 수량을 입력하면 차감될 재고가 여기에 표시됩니다.</div>`,
+      <div id="fefo-plan" class="fefo-plan muted small">제품을 고르면 사용할 순서(FEFO)대로 위치와 가용 수량이 표시됩니다.</div>`,
     onOpen: (dlg) => {
       const f = dlg.querySelector('form');
       const box = dlg.querySelector('#fefo-plan');
@@ -142,15 +142,26 @@ export async function openFefoIssue(preset = {}) {
       const refresh = debounce(async () => {
         plan = null;
         const qty = Number(f.qty.value);
-        if (!product || !(qty > 0)) { box.innerHTML = '제품과 수량을 입력하면 차감될 재고가 여기에 표시됩니다.'; return; }
+        if (!product) { box.classList.add('muted'); box.innerHTML = '제품을 고르면 사용할 순서(FEFO)대로 위치와 가용 수량이 표시됩니다.'; return; }
+        const hasQty = qty > 0;
         try {
-          plan = await api().rpc('fefo_plan', { p_product: product.id, p_qty: qty, p_unit: f.unit.value, p_location: f.location.value ? Number(f.location.value) : null });
+          const loc = f.location.value ? Number(f.location.value) : null;
+          // 수량 없으면 후보 전체(사용 순서), 있으면 차감 계획
+          plan = await api().rpc('fefo_plan', { p_product: product.id, p_qty: hasQty ? qty : null, p_unit: f.unit.value, p_location: loc });
+          const usable = plan.allocations.reduce((s, a) => s + Number(a.available), 0);
+          // 제외된 재고 (만료 / 보류·폐기대기) 안내
+          const mine = stock.filter((s) => s.product_id === product.id && s.unit === f.unit.value);
+          const expired = mine.filter((s) => s.expiry_date && daysUntil(s.expiry_date) < 0).reduce((t, s) => t + Number(s.qty), 0);
+          const held = mine.filter((s) => ['보류', '폐기대기'].includes(s.status) && !(s.expiry_date && daysUntil(s.expiry_date) < 0)).reduce((t, s) => t + Number(s.qty), 0);
           box.classList.remove('muted');
-          box.innerHTML = `<table class="table compact"><thead><tr><th>#</th><th>Lot</th><th>유효기간</th><th>상태</th><th>위치</th><th class="num">보유</th><th class="num">차감</th></tr></thead><tbody>
-            ${plan.allocations.map((a, i) => `<tr><td>${i + 1}</td><td>${esc(a.lot_no || '-')}</td><td>${esc(fmtDate(a.expiry_date) || '-')}</td><td>${statusBadge(a.status)}</td>
-              <td class="small">${esc(a.location_path)}</td><td class="num">${fmtQty(a.available)}</td><td class="num"><b>${fmtQty(a.take)}</b> ${esc(a.unit)}</td></tr>`).join('')
-              || '<tr><td colspan="7" class="muted center">사용 가능한 재고가 없습니다.</td></tr>'}</tbody></table>
-            ${Number(plan.shortage) > 0 ? `<p class="form-error">사용 가능한 재고가 ${fmtQty(plan.shortage)} ${esc(plan.unit)} 부족합니다.</p>` : ''}`;
+          box.innerHTML = `
+            <div class="fefo-head"><b>사용 가능 ${fmtQty(usable)} ${esc(plan.unit)}</b>${hasQty ? '' : ' <span class="muted">· 위에서부터 먼저 사용</span>'}
+              ${expired || held ? `<span class="muted small"> · 제외: ${expired ? `만료 ${fmtQty(expired)}` : ''}${expired && held ? ', ' : ''}${held ? `보류/폐기대기 ${fmtQty(held)}` : ''}</span>` : ''}</div>
+            <table class="table compact fefo-table"><thead><tr><th>순서</th><th>위치</th><th class="num">가용</th>${hasQty ? '<th class="num">차감</th>' : ''}<th>Lot · 유효기간</th></tr></thead><tbody>
+            ${plan.allocations.map((a, i) => `<tr><td class="center">${i + 1}</td><td><b>${esc(a.location_path)}</b></td><td class="num">${fmtQty(a.available)} ${esc(a.unit)}</td>${hasQty ? `<td class="num take"><b>${fmtQty(a.take)}</b></td>` : ''}
+              <td class="small">Lot ${esc(a.lot_no || '-')} · ${expiryBadge(a.expiry_date)} ${a.status !== '미개봉' ? statusBadge(a.status) : ''}</td></tr>`).join('')
+              || `<tr><td colspan="${hasQty ? 5 : 4}" class="muted center">사용 가능한 재고가 없습니다.</td></tr>`}</tbody></table>
+            ${hasQty && Number(plan.shortage) > 0 ? `<p class="form-error">사용 가능한 재고가 ${fmtQty(plan.shortage)} ${esc(plan.unit)} 부족합니다.</p>` : ''}`;
         } catch (e) { box.innerHTML = `<p class="form-error">${esc(e.message)}</p>`; }
       }, 250);
       const pk = attachProductPicker(f.product, { getProducts: () => products, emptyText: '재고가 있는 제품 중 일치하는 것이 없습니다.',
