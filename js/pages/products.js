@@ -1,6 +1,7 @@
 // 제품 목록 (제품별 총 재고 / 최소재고)
 import { store, esc, $, fmtQty, fmtDateTime, options, categoryFilterOptions, matchCategory, catTag, debounce, expiryBadge, statusBadge, locationPath, modal } from '../ui.js';
 import { icon } from '../icons.js';
+import { registerByBarcode, bulkBarcodeRegister } from '../barcode-register.js';
 import { openOrderRequest } from './orders.js';
 import { auditList } from './history.js';
 import { openFefoIssue, openProductModal, actionSelect, runAction } from '../actions.js';
@@ -15,6 +16,8 @@ export async function render(root) {
         <select id="p-cat">${categoryFilterOptions(state.category)}</select>
         <label class="check"><input type="checkbox" id="p-low" ${state.low ? 'checked' : ''}> 부족만</label>
         <label class="check"><input type="checkbox" id="p-inactive" ${state.inactive ? 'checked' : ''}> 미사용 포함</label>
+        <button class="btn" id="p-scan" title="박스 바코드를 찍어 제품 등록 (입고 없이)">${icon('camera', 16)} 바코드로 등록</button>
+        <button class="btn" id="p-bulk" title="여러 박스를 연달아 찍어 한 번에 등록">${icon('barcode', 16)} 연속 스캔 등록</button>
         <button class="btn primary" id="p-new">${icon('plus', 16)} 새 제품</button>
       </div>
       <div id="p-count" class="muted small"></div>
@@ -49,6 +52,8 @@ export async function render(root) {
   $('#p-low').addEventListener('change', (e) => { state.low = e.target.checked; draw(); });
   $('#p-inactive').addEventListener('change', (e) => { state.inactive = e.target.checked; draw(); });
   $('#p-new').addEventListener('click', async () => { if (await openProductModal()) load(); });
+  $('#p-scan').addEventListener('click', async () => { if (await registerByBarcode()) load(); });
+  $('#p-bulk').addEventListener('click', async () => { if (await bulkBarcodeRegister()) load(); });
   $('#p-table tbody').addEventListener('click', async (e) => {
     const tr = e.target.closest('tr[data-id]'); if (!tr) return;
     const p = rows.find((x) => x.id === Number(tr.dataset.id));

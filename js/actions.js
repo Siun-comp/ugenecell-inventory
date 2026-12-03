@@ -2,7 +2,7 @@
 import { store, refreshPurposes, esc, fmtQty, modal, toast, locationOptions, locationPath, options, categorySelects, bindCategorySelects, STATUSES, statusBadge, fmtDate, daysUntil, debounce, expiryBadge } from './ui.js';
 import { icon } from './icons.js';
 import { attachProductPicker } from './picker.js';
-import { scanWithCamera, parseBarcode } from './scanner.js';
+import { scanWithCamera, parseBarcode, gtinFromRaw, lookupGs1 } from './scanner.js';
 
 const api = () => store.api;
 
@@ -230,7 +230,10 @@ export function productForm(p = {}) {
       <label>최소재고 <small class="muted">(이하 시 경고, 0=사용안함)</small><input name="min_stock" type="number" step="any" min="0" value="${p.min_stock ?? 0}"></label>
       <label>CAS No.<input name="cas_no" value="${esc(p.cas_no || '')}"></label>
       <label>유해성<input name="hazard" value="${esc(p.hazard || '')}" placeholder="인화성, 독성 등"></label>
-      <label>바코드 GTIN <small class="muted">(제조사 라벨의 (01) 14자리)</small><input name="gtin" value="${esc(p.gtin || '')}" inputmode="numeric" placeholder="입고 화면에서 스캔하면 자동 연결"></label>
+      <label>바코드 GTIN <small class="muted">(제조사 라벨의 제품코드)</small>
+        <div class="row"><input name="gtin" value="${esc(p.gtin || '')}" inputmode="numeric" placeholder="찍거나 숫자 입력">
+          <button type="button" class="btn icon-only" data-gtin-scan title="카메라로 바코드 찍기">${icon('camera', 18)}</button>
+          <button type="button" class="btn" data-gs1 title="GS1 공식 조회(제조사·제품 확인)">GS1</button></div></label>
     </div>
     <label>설명 (Description)<textarea name="description" rows="2">${esc(p.description || '')}</textarea></label>
     <label>비고<input name="note" value="${esc(p.note || '')}"></label>
@@ -238,11 +241,24 @@ export function productForm(p = {}) {
     <p class="hint">시료는 환자 식별정보(이름, 등록번호 등)를 절대 입력하지 마세요. 내부 코드만 사용합니다.</p>`;
 }
 
+// 제품 폼의 GTIN 칸: 스캔 버튼, GS1 조회 버튼
+export function bindGtinField(root) {
+  const input = root.querySelector('[name=gtin]'); if (!input) return;
+  root.querySelector('[data-gtin-scan]')?.addEventListener('click', async () => {
+    const raw = await scanWithCamera(); if (!raw) return;
+    const g = gtinFromRaw(raw);
+    if (!g) { toast('제품코드(GTIN)가 없는 바코드입니다. 숫자를 직접 입력하세요.', 'error'); return; }
+    input.value = g;
+    toast(`GTIN ${g} 을 넣었습니다.`);
+  });
+  root.querySelector('[data-gs1]')?.addEventListener('click', () => lookupGs1(gtinFromRaw(input.value) || input.value.replace(/\D/g, '')));
+}
+
 export function openProductModal(p = {}) {
   return modal({
-    title: p.id ? '제품 수정' : '새 제품 등록', submitLabel: '저장', wide: true,
-    body: productForm(p),
-    onOpen: (dlg) => bindCategorySelects(dlg),
+    title: p.title || (p.id ? '제품 수정' : '새 제품 등록'), submitLabel: '저장', wide: true,
+    body: (p.notice || '') + productForm(p),
+    onOpen: (dlg) => { bindCategorySelects(dlg); bindGtinField(dlg); },
     onSubmit: async (f, d) => {
       const payload = { ...d, id: p.id ?? null, min_stock: d.min_stock === '' ? 0 : Number(d.min_stock) };
       if (p.id && store.me.role === 'admin') payload.active = f.elements.active?.checked ?? true;

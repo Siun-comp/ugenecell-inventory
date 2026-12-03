@@ -77,9 +77,13 @@ export function modal({ title, body, submitLabel = '확인', cancelLabel = '취�
     document.body.append(dlg);
     const form = $('form', dlg);
     const errEl = $('.form-error', dlg);
-    let result;
+    let result, finished = false;
+    // 'close' 이벤트가 늦거나 오지 않는 환경(백그라운드 탭 등)에서도 확실히 끝나도록 직접 정리
+    const finish = () => { if (finished) return; finished = true; dlg.dispatchEvent(new Event('modal-done')); dlg.remove(); resolve(result); };
+    const nativeClose = dlg.close.bind(dlg);
+    dlg.close = () => { if (dlg.open) nativeClose(); finish(); };   // 다른 코드가 dlg.close() 를 불러도 정리되도록
     const close = (v) => { result = v; dlg.close(); };
-    dlg.addEventListener('close', () => { dlg.remove(); resolve(result); });
+    dlg.addEventListener('close', finish);   // Esc 키 등 브라우저가 닫는 경우
     $$('[data-close]', dlg).forEach((b) => b.addEventListener('click', () => close(undefined)));
     form.addEventListener('submit', async (e) => {
       e.preventDefault();

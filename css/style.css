@@ -477,3 +477,11 @@ label[hidden] { display: none; }
   .count-head .toolbar .seg { width: 100%; } .count-head .toolbar .seg label { flex: 1; justify-content: center; }
   .count-bar { margin: 12px -4px 0; border-radius: 12px 12px 0 0; }
 }
+.btn.icon-only { padding: 0 10px; }
+.scan-log { list-style: none; padding: 0; margin: 8px 0 0; max-height: 160px; overflow-y: auto; font-size: 13px; }
+.scan-log li { padding: 5px 8px; border-bottom: 1px solid var(--line-2); }
+.scan-log li:first-child { background: var(--green-soft); color: var(--green); font-weight: 600; border-radius: 6px; }
+.seg.seg-sm { margin-top: 4px; } .seg.seg-sm label { padding: 3px 8px; font-size: 12px; }
+.bb-table input, .bb-table select { height: 32px; width: 100%; min-width: 90px; }
+.bb-table .unit-in { width: 70px; min-width: 60px; flex: none; }
+.table tr.muted-row td { color: var(--muted); background: var(--bg); }

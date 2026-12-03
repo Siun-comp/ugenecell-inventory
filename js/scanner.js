@@ -129,6 +129,71 @@ export async function scanWithCamera() {
   return found;
 }
 
+// 연속 스캔: 닫을 때까지 계속 읽음. onCode(raw) 가 돌려준 문구를 창 아래 목록에 표시
+export async function scanContinuous(onCode) {
+  if (!navigator.mediaDevices?.getUserMedia) {
+    toast('이 브라우저에서는 카메라를 쓸 수 없습니다. (HTTPS 주소에서 열어야 합니다)', 'error');
+    return;
+  }
+  let stream, timer, stopped = false, detector, last = '', lastAt = 0;
+  const stop = () => { stopped = true; clearTimeout(timer); stream?.getTracks().forEach((t) => t.stop()); };
+  await modal({
+    title: '연속 스캔', cancelLabel: '다 찍었음',
+    body: `<div class="scan-box"><video playsinline muted></video><div class="scan-frame"></div></div>
+      <p class="hint center" id="scan-msg">카메라 준비 중…</p>
+      <ul class="scan-log" id="scan-log"></ul>`,
+    onOpen: async (dlg) => {
+      const video = dlg.querySelector('video'), msg = dlg.querySelector('#scan-msg'), log = dlg.querySelector('#scan-log');
+      dlg.addEventListener('close', stop);
+      try {
+        [stream, detector] = await Promise.all([
+          navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false }),
+          getDetector(),
+        ]);
+        if (stopped) return stop();
+        video.srcObject = stream; await video.play();
+        msg.textContent = '박스를 하나씩 비춰 주세요. 읽힐 때마다 진동하고 아래에 쌓입니다. 끝나면 "다 찍었음".';
+        const tick = async () => {
+          if (stopped) return;
+          let wait = 180;
+          try {
+            const codes = await detector.detect(video);
+            const best = codes.find((c) => c.format === 'data_matrix') || codes[0];
+            if (best && !(best.rawValue === last && Date.now() - lastAt < 2500)) {
+              last = best.rawValue; lastAt = Date.now();
+              navigator.vibrate?.(60);
+              const text = await onCode(best.rawValue);
+              const li = document.createElement('li'); li.textContent = text || best.rawValue;
+              log.prepend(li);
+              wait = 800; // 같은 박스를 연달아 읽지 않도록 잠깐 쉼
+            }
+          } catch { /* 프레임 준비 전 */ }
+          timer = setTimeout(tick, wait);
+        };
+        tick();
+      } catch (e) {
+        msg.innerHTML = `<span class="low">카메라를 열 수 없습니다: ${esc(e.message || e.name)}</span><br>브라우저의 카메라 권한을 허용했는지 확인하세요.`;
+      }
+    },
+  });
+  stop();
+}
+
+// 바코드 문자열 → GTIN-14 (없으면 '')
+export function gtinFromRaw(raw) {
+  const r = parseBarcode(raw);
+  return r.gtin || '';
+}
+
+// GS1 공식 조회(Verified by GS1, 무료 웹 조회 하루 30건): GTIN 을 복사하고 조회 페이지를 엶
+export const GS1_URL = 'https://gepir.gs1.org';
+export async function lookupGs1(gtin) {
+  if (!gtin) { toast('GTIN 이 없습니다.', 'error'); return; }
+  try { await navigator.clipboard.writeText(gtin); } catch { /* 복사 실패해도 페이지는 열기 */ }
+  window.open(GS1_URL, '_blank', 'noopener');
+  toast(`GTIN ${gtin} 을 복사했습니다. 열린 GS1 페이지의 검색창에 붙여넣으세요. (무료 조회 하루 30건)`);
+}
+
 // 모달/폼 안의 [name=barcode] 입력칸 + [data-scan] 버튼 연결
 export function scanButton() {
   return `<button type="button" class="btn" data-scan title="카메라로 스캔">${icon('camera', 18)}<span class="hide-sm">스캔</span></button>`;
