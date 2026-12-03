@@ -85,3 +85,35 @@ test('일괄등록 양식: 맑은 고딕(빈 입력칸 포함), 드롭다운, �
   assert.match(ws.getCell('J2').dataValidation.formulae[0], /보관위치/);
   assert.deepEqual(wb.getWorksheet('보관위치').getColumn(1).values.slice(2), ['냉동고', '냉동고 > 1칸', '상온 선반']);
 });
+
+test('엑셀 제목행 글자 대비(흰 글자 유지)와 필수 열 표시', async () => {
+  const { headerKey } = await import('../js/pages/excel.js');
+  const wb = await open('재고_일괄등록_양식');
+  // 모든 시트 제목행: 색 배경 위 흰 글자
+  for (const ws of wb.worksheets) {
+    ws.getRow(1).eachCell((c) => {
+      assert.equal(c.font?.color?.argb, 'FFFFFFFF', `${ws.name} ${c.address} 제목 글자색`);
+      assert.equal(c.font?.bold, true);
+    });
+  }
+  const ws = wb.getWorksheet('입고목록');
+  const head = ws.getRow(1).values.slice(1);
+  const req = head.map((h, i) => [h, i + 1]).filter(([h]) => String(h).includes('(필수)'));
+  assert.deepEqual(req.map(([h]) => h), ['분류 (필수)', '제품명 (필수)', '회사 (필수)', 'Cat# (필수)', '단위 (필수)', '수량 (필수)']);
+  for (const [, c] of req) {
+    assert.equal(ws.getCell(1, c).fill.fgColor.argb, 'FFC2410C', '필수 제목 주황');
+    assert.equal(ws.getCell(250, c).fill.fgColor.argb, 'FFFFF8E1', '필수 입력칸 노랑');
+  }
+  assert.equal(ws.getCell(1, head.indexOf('Lot') + 1).fill.fgColor.argb, 'FF147FB3', '선택 제목 파랑');
+  const optFill = ws.getCell(250, head.indexOf('Lot') + 1).fill;
+  assert.ok(!optFill || optFill.pattern === 'none', '선택 입력칸은 흰색(채우기 없음)');
+  // 업로드 시 "(필수)" 제목도 인식
+  assert.equal(headerKey('제품명 (필수)'), 'name');
+  assert.equal(headerKey('Cat#*'), 'cat_no');
+  // 내보내기 파일 제목행도 흰 글자
+  for (const prefix of ['현재재고_', '재고관리_백업_']) {
+    for (const w of (await open(prefix)).worksheets.filter((x) => x.name !== '요약')) {
+      w.getRow(3).eachCell((c) => assert.equal(c.font?.color?.argb, 'FFFFFFFF', `${prefix} ${w.name} ${c.address}`));
+    }
+  }
+});

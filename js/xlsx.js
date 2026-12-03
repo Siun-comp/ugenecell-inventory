@@ -26,8 +26,11 @@ export const font = (extra = {}) => ({ name: FONT_NAME, size: 10, ...extra });
 
 // 시트의 모든 셀(빈 입력칸 포함)을 맑은 고딕으로 (굵기·색 등은 유지)
 export function applyFont(ws, emptyRows = 0) {
-  ws.columns.forEach((c) => { c.font = font(c.font || {}); });
-  ws.eachRow({ includeEmpty: true }, (row) => row.eachCell({ includeEmpty: true }, (cell) => { cell.font = font({ ...(cell.font || {}), name: FONT_NAME }); }));
+  // 열 기본 글꼴을 지정하면 그 열의 기존 셀 서식(흰 글자·굵게 등)이 덮어써지므로, 먼저 보관했다가 복원
+  const saved = [];
+  ws.eachRow({ includeEmpty: true }, (row) => row.eachCell({ includeEmpty: true }, (cell) => saved.push([cell, { ...(cell.font || {}) }])));
+  ws.columns.forEach((c) => { c.font = font(); });
+  for (const [cell, f] of saved) cell.font = font({ ...f, name: FONT_NAME });
   const start = ws.rowCount + 1, end = ws.rowCount + emptyRows; // 반복 중 rowCount 가 늘어나므로 미리 고정
   for (let r = start; r <= end; r++) ws.getRow(r).font = font();
 }

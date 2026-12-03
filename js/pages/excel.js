@@ -5,22 +5,24 @@ import { loadExcelJS, applyFont, saveWorkbook } from '../xlsx.js';
 
 // 양식 생성은 ExcelJS (틀 고정·드롭다운·서식 지원), 읽기는 SheetJS
 
-const BRAND = 'FF147FB3', BORDER = { style: 'thin', color: { argb: 'FFD5DDE5' } };
+const BRAND = 'FF147FB3', REQUIRED = 'FFC2410C', REQUIRED_CELL = 'FFFFF8E1', BORDER = { style: 'thin', color: { argb: 'FFD5DDE5' } };
+const REQ_BORDER = { style: 'thin', color: { argb: 'FFE8C77A' } };
+const headerText = (label, req) => (req ? `${label} (필수)` : label);
 const ROWS = 500; // 입력 가능 행 수 (드롭다운 적용 범위)
 
 function styleHeader(row, required = []) {
   row.height = 26;
   row.eachCell((c, i) => {
     c.font = { bold: true, color: { argb: 'FFFFFFFF' } };
-    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: required.includes(i) ? 'FF0B5F87' : BRAND } };
+    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: required.includes(i) ? REQUIRED : BRAND } };
     c.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
     c.border = { top: BORDER, bottom: BORDER, left: BORDER, right: BORDER };
   });
 }
-function simpleSheet(wb, name, columns, rows, { color } = {}) {
+function simpleSheet(wb, name, columns, rows, { color, required = [] } = {}) {
   const ws = wb.addWorksheet(name, { views: [{ state: 'frozen', ySplit: 1 }], properties: color ? { tabColor: { argb: color } } : {} });
   ws.columns = columns.map(([header, key, width]) => ({ header, key, width }));
-  styleHeader(ws.getRow(1));
+  styleHeader(ws.getRow(1), required);
   rows.forEach((r) => ws.addRow(r));
   if (rows.length) ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: columns.length } };
   return ws;
@@ -37,8 +39,18 @@ export async function downloadTemplate() {
   const WIDTH = { category: 10, name: 34, company: 18, cat_no: 16, unit: 8, qty: 8, lot_no: 14, expiry_date: 13, status: 11, location: 30,
     spec: 14, cas_no: 12, hazard: 12, description: 24, min_stock: 10, note: 20, gtin: 17 };
   const ws = wb.addWorksheet('입고목록', { views: [{ state: 'frozen', ySplit: 1, xSplit: 2 }], properties: { tabColor: { argb: BRAND } } });
-  ws.columns = COLUMNS.map(([label, key, req]) => ({ header: req ? label + '*' : label, key, width: WIDTH[key] || 12 }));
-  styleHeader(ws.getRow(1), COLUMNS.map(([, , req], i) => (req ? i + 1 : 0)));
+  ws.columns = COLUMNS.map(([label, key, req]) => ({ header: headerText(label, req), key, width: (WIDTH[key] || 12) + (req ? 4 : 0) }));
+  const reqCols = COLUMNS.map(([, , req], i) => (req ? i + 1 : 0)).filter(Boolean);
+  styleHeader(ws.getRow(1), reqCols);
+  ws.getRow(1).height = 34;
+  // 필수 입력칸: 연한 노란 배경 + 테두리
+  for (let r = 2; r <= ROWS + 1; r++) {
+    for (const c of reqCols) {
+      const cell = ws.getCell(r, c);
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: REQUIRED_CELL } };
+      cell.border = { top: REQ_BORDER, bottom: REQ_BORDER, left: REQ_BORDER, right: REQ_BORDER };
+    }
+  }
   ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: COLUMNS.length } };
   const col = (key) => COLUMNS.findIndex(([, k]) => k === key) + 1;
   const letter = (key) => ws.getColumn(col(key)).letter;
@@ -65,19 +77,20 @@ export async function downloadTemplate() {
     products.filter((p) => p.active).map((p) => ({ ...p, total: Math.round(Number(p.total) * 1000) / 1000 })), { color: 'FF01ACEE' });
   // 4) 작성예시
   const loc0 = locs[0] || '냉동고 -20℃ > 1칸', loc1 = locs[1] || '상온 선반';
-  const ex = simpleSheet(wb, '작성예시', COLUMNS.map(([label, key, req]) => [req ? label + '*' : label, key, WIDTH[key] || 12]), [
+  const ex = simpleSheet(wb, '작성예시', COLUMNS.map(([label, key, req]) => [headerText(label, req), key, (WIDTH[key] || 12) + (req ? 4 : 0)]), [
     { category: '시약', name: 'TaqMan Fast Advanced Master Mix', company: 'Thermo Fisher', cat_no: '4444557', unit: '병', qty: 3, lot_no: 'A1234', expiry_date: new Date(2027, 2, 31), status: '미개봉', location: loc0, spec: '5 mL', min_stock: 2 },
     { category: '소모품', name: 'Filter tip 200 µL', company: 'Axygen', cat_no: 'TF-200-R-S', unit: 'rack', qty: 10, status: '미개봉', location: loc1, spec: '96/rack', min_stock: 5 },
     { category: '시료', name: '양성 대조 DNA', company: '자체', cat_no: 'PC-2026-01', unit: 'tube', qty: 12, status: '소분', location: loc0, spec: '100 µL', description: '환자정보 입력 금지', min_stock: 0 },
-  ], { color: 'FFB0BCC8' });
+  ], { color: 'FFB0BCC8', required: COLUMNS.map(([, , req], i) => (req ? i + 1 : 0)).filter(Boolean) });
   ex.getColumn(col('expiry_date')).numFmt = 'yyyy-mm-dd';
   // 5) 작성방법
   const guide = simpleSheet(wb, '작성방법', [['항목', 'k', 22], ['설명', 'v', 90]], [
     ['사용법', '"입고목록" 시트에 바로 입력하세요. 제목행은 고정되어 있고, 분류·관리상태·보관위치는 셀을 누르면 드롭다운이 나옵니다.'],
-    ['분류*', CATEGORIES.join(' / ')],
-    ['제품명*, 회사*, Cat#*', '회사+Cat# 조합으로 같은 제품을 구분합니다. 이미 있는 제품은 "등록된 제품" 시트에서 복사하면 중복 등록을 막을 수 있습니다. 시료는 회사=출처(예: 자체), Cat#=내부코드'],
-    ['단위*', '병, kit, box, rack, tube 등. 최소재고의 기준 단위'],
-    ['수량*', '입고 수량. 0이면 제품만 등록'],
+    ['색 표시', '주황색 제목 + 연한 노란 칸 = 필수 입력 / 파란색 제목 + 흰 칸 = 선택 입력'],
+    ['분류 (필수)', CATEGORIES.join(' / ')],
+    ['제품명·회사·Cat# (필수)', '회사+Cat# 조합으로 같은 제품을 구분합니다. 이미 있는 제품은 "등록된 제품" 시트에서 복사하면 중복 등록을 막을 수 있습니다. 시료는 회사=출처(예: 자체), Cat#=내부코드'],
+    ['단위 (필수)', '병, kit, box, rack, tube 등. 최소재고의 기준 단위'],
+    ['수량 (필수)', '입고 수량. 0이면 제품만 등록'],
     ['유효기간', 'YYYY-MM-DD (YYYY-MM 이면 그 달 말일로 처리)'],
     ['관리상태', STATUSES.join(' / ') + ' (비우면 미개봉)'],
     ['보관위치', '드롭다운에서 선택. 새 위치는 "상위 > 하위" 형식으로 입력하면 자동 생성'],
@@ -85,8 +98,11 @@ export async function downloadTemplate() {
     ['GTIN', '제조사 바코드 제품코드(선택). 입고 화면에서 스캔으로 연결해도 됩니다'],
     ['주의', '시료에 환자 이름, 등록번호 등 개인정보를 절대 입력하지 마세요'],
   ].map(([k, v]) => ({ k, v })));
-  guide.getColumn(2).alignment = { wrapText: true, vertical: 'top' };
-  guide.getColumn(1).font = { bold: true };
+  // 열 단위 서식은 제목행까지 덮어쓰므로 내용 행에만 적용
+  for (let r = 2; r <= guide.rowCount; r++) {
+    guide.getCell(r, 1).font = { bold: true };
+    guide.getCell(r, 2).alignment = { wrapText: true, vertical: 'top' };
+  }
 
   wb.worksheets.forEach((w) => applyFont(w, w.name === '입고목록' ? ROWS : 0));
   await saveWorkbook(wb, '재고_일괄등록_양식.xlsx');
@@ -103,8 +119,8 @@ const ALIASES = { 'cat no': 'cat_no', 'cat.no': 'cat_no', 'catalog': 'cat_no', '
   'lot no': 'lot_no', 'lot번호': 'lot_no', '유효기한': 'expiry_date', '사용기한': 'expiry_date', '위치': 'location', '상태': 'status',
   'description': 'description', 'cas no': 'cas_no', 'cas no.': 'cas_no', '규격': 'spec', '농도': 'spec' };
 
-function headerKey(h) {
-  const s = String(h || '').replace(/\*/g, '').trim();
+export function headerKey(h) {
+  const s = String(h || '').replace(/\(필수\)|\*/g, '').trim();
   const hit = COLUMNS.find(([label]) => label.toLowerCase() === s.toLowerCase());
   return hit ? hit[1] : ALIASES[s.toLowerCase()] ?? null;
 }
