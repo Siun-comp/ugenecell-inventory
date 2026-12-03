@@ -28,8 +28,37 @@ else
 fi
 export SRC VERIFY
 
+# 접속 실패 시 주소 '모양'만 점검해 보여 준다 (비밀번호 자체는 출력하지 않음)
+diagnose_url() {
+  python3 - <<'PY'
+import os, re, urllib.parse as u
+raw = os.environ.get('SRC', '')
+print('--- SUPABASE_DB_URL 점검 (비밀번호는 표시하지 않음) ---')
+if raw != raw.strip(): print('! 주소 앞뒤에 공백/줄바꿈이 있습니다. 지우고 다시 저장하세요.')
+s = raw.strip()
+if not s.startswith(('postgresql://', 'postgres://')): print('! postgresql:// 로 시작하지 않습니다.')
+rest = s.split('://', 1)[-1]
+if rest.count('@') != 1: print(f'! @ 가 {rest.count("@")}개입니다 (1개여야 함). 비밀번호에 @ 가 있으면 %40 으로 바꾸세요.')
+cred, _, hostpart = rest.rpartition('@')
+user, _, pw = cred.partition(':')
+print('사용자 :', user, '(정상: postgres.<프로젝트ID>)')
+print('서버   :', hostpart)
+if not pw: print('! 비밀번호가 비어 있습니다.')
+if 'YOUR-PASSWORD' in pw.upper(): print('! [YOUR-PASSWORD] 를 실제 비밀번호로 바꾸지 않았습니다.')
+if pw.startswith('[') or pw.endswith(']'): print('! 비밀번호 앞뒤에 대괄호 [ ] 가 남아 있습니다.')
+if re.search(r'\s', pw): print('! 비밀번호 안에 공백이 있습니다.')
+bad = sorted(set(c for c in pw if c in ':/?#[]@ '))
+if bad: print('! 주소에서 문제가 되는 문자가 있습니다:', ' '.join(bad), '(% 인코딩 필요)')
+if '%' in pw: print('* 비밀번호에 % 가 있습니다. %XX 인코딩이면 정상, 비밀번호 원래 문자라면 %25 로 써야 합니다.')
+if not re.search(r'pooler\.supabase\.com:5432/', hostpart): print('! Session pooler 주소(…pooler.supabase.com:5432/postgres)가 아닙니다.')
+print('위 경고가 없다면 비밀번호 자체가 틀린 것입니다: Supabase > Database > Reset database password 후 같은 값으로 주소를 다시 만드세요.')
+PY
+}
+
 echo "== 1/4 원본 DB 확인"
-pg psql "$SRC" -At -v ON_ERROR_STOP=1 -c "show server_version" > "$OUT/server-version.txt"
+if ! pg psql "$SRC" -At -v ON_ERROR_STOP=1 -c "show server_version" > "$OUT/server-version.txt"; then
+  diagnose_url; exit 2
+fi
 echo "PostgreSQL $(cat "$OUT/server-version.txt")"
 pg psql "$SRC" -At -v ON_ERROR_STOP=1 -f .github/backup/counts.sql > "$OUT/counts.txt"
 echo "표 $(wc -l < "$OUT/counts.txt")개, 행 $(awk '{s+=$2} END {print s}' "$OUT/counts.txt")개"
