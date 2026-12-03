@@ -93,7 +93,7 @@ export async function exportProducts() {
 export function txRows(tx) {
   return tx.map((t) => ({
     일시: fmtDateTime(t.created_at), 유형: t.type, 제품명: t.product_name, 회사: t.company, 'Cat#': t.cat_no, Lot: t.lot_no,
-    수량: num(t.qty), 단위: t.unit, '소분 결과': t.type === '소분' ? `${num(t.child_qty)} ${t.child_unit}` : '',
+    수량: num(t.qty), 단위: t.unit, '소분 결과': t.type === '소분' ? `${num(t.child_qty)} ${t.child_unit}` : '', '용도/프로젝트': t.purpose || '',
     출발위치: t.from_path ?? '', 도착위치: t.to_path && t.to_path !== t.from_path ? t.to_path : '', 비고: t.note, 사용자: t.user_name,
     _tone: t.type === '폐기' ? 'red' : t.type === '입고' ? 'green' : t.type === '실사조정' ? 'orange' : null,
   }));
@@ -167,5 +167,32 @@ export async function exportAudit(rows, from, to) {
   await exportXlsx(`변경이력_${from || '처음'}_${to || today()}.xlsx`, [
     { name: '변경 이력', title: `변경 이력 (${from || '처음'} ~ ${to || today()})`, rows: auditRows(rows), freezeCols: 3,
       center: ['대상', '작업', '사용자'], widths: { '변경 내용': 60 }, note: '제품·Lot·보관위치·분류·사용자·설정 변경' },
+  ]);
+}
+
+// ---------- Lot 추적 ----------
+export async function exportLotTrace(tr) {
+  const p = tr.product;
+  const lotName = new Map(tr.lots.map((l) => [Number(l.id), `${l.lot_no || '-'}${l.parent_lot_id ? ' (소분)' : ''}${l.status !== '미개봉' ? ` · ${l.status}` : ''}`]));
+  const events = [
+    ...tr.events.map((e) => ({ at: e.created_at, row: {
+      일시: fmtDateTime(e.created_at), 구분: e.type, Lot: lotName.get(Number(e.lot_id)) || '', 수량: num(e.qty), 단위: e.unit,
+      '결과(소분·상태)': e.child_lot_id ? `${num(e.child_qty)} ${e.child_unit} (${lotName.get(Number(e.child_lot_id)) || ''})` : '',
+      출발위치: e.from_path || '', 도착위치: e.to_path && e.to_path !== e.from_path ? e.to_path : '', '용도/프로젝트': e.purpose || '',
+      비고: e.note || '', 사용자: e.user_name || '',
+      _tone: e.type === '입고' ? 'green' : e.type === '폐기' ? 'red' : e.type === '실사조정' ? 'orange' : null } })),
+    ...tr.audits.map((a) => ({ at: a.created_at, row: {
+      일시: fmtDateTime(a.created_at), 구분: '정보 수정', Lot: lotName.get(Number(a.entity_id)) || '', 수량: '', 단위: '', '결과(소분·상태)': '',
+      출발위치: '', 도착위치: '', '용도/프로젝트': '', 비고: (a.detail || '').replaceAll(' / ', '\n'), 사용자: a.user_name || '', _tone: 'blue' } })),
+  ].sort((x, y) => String(x.at).localeCompare(String(y.at))).map((x) => x.row);
+  const mainLot = tr.lots.find((l) => Number(l.id) === Number(tr.start));
+  await exportXlsx(`Lot추적_${(mainLot?.lot_no || 'lot').replace(/[\/:*?"<>|]/g, '_')}_${today()}.xlsx`, [
+    { name: '요약', title: `Lot 추적 — ${p.name}`, kv: [
+      ['제품', p.name], ['분류', p.subcategory ? `${p.category} > ${p.subcategory}` : p.category], ['회사 / Cat#', `${p.company} / ${p.cat_no}`],
+      ['기준 Lot', mainLot ? lotName.get(Number(mainLot.id)) : ''], ['연결된 재고단위', `${tr.lots.length}개`], ['이력', `${events.length}건`]] },
+    { name: '재고단위', title: '연결된 재고단위', rows: tr.lots.map((l) => ({
+      Lot: l.lot_no || '-', 구분: l.parent_lot_id ? `소분 ← ${lotName.get(Number(l.parent_lot_id)) || ''}` : '', 유효기간: fmtDate(l.expiry_date),
+      관리상태: l.status, '현재 수량': num(l.qty), 단위: l.unit, 위치: l.locations || '', 입고일: fmtDate(l.received_date), 비고: l.note || '' })) },
+    { name: '이력', title: 'Lot 이력 (시간순)', rows: events, freezeCols: 2, center: ['구분', '단위', '사용자'], widths: { 비고: 40 } },
   ]);
 }

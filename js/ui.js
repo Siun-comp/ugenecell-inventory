@@ -226,3 +226,12 @@ export async function downloadXlsx(filename, sheets) {
   }
   XLSX.writeFile(wb, filename);
 }
+
+// 출고 용도 자동 제안 목록 (datalist#purpose-list)
+export async function refreshPurposes() {
+  try {
+    const list = await store.api.rpc('list_purposes');
+    const dl = document.getElementById('purpose-list');
+    if (dl) dl.innerHTML = list.map((v) => `<option value="${esc(v)}">`).join('');
+  } catch { /* 무시 */ }
+}

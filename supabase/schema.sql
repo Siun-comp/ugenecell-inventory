@@ -222,6 +222,8 @@ create table if not exists public.order_events (
 create index if not exists order_events_order_idx on public.order_events(order_id);
 
 alter table public.transactions add column if not exists order_id bigint references public.orders(id);
+-- 출고 용도/프로젝트 (어느 실험·검사에 썼는지)
+alter table public.transactions add column if not exists purpose text not null default '';
 
 alter table public.orders       enable row level security;
 alter table public.order_events enable row level security;
@@ -472,7 +474,7 @@ begin
   perform public._me();
   return coalesce((
     select jsonb_agg(row_to_json(x)::jsonb order by x.created_at desc, x.id desc) from (
-      select t.id, t.created_at, t.type, t.qty, t.child_qty, t.note,
+      select t.id, t.created_at, t.type, t.qty, t.child_qty, t.note, t.purpose, t.lot_id, t.child_lot_id, t.order_id,
              u.name as user_name, p.id as product_id, p.name as product_name, p.company, p.cat_no,
              l.lot_no, l.unit, l.status, cl.unit as child_unit,
              public.location_path(t.from_location_id) as from_path,
@@ -853,7 +855,8 @@ begin
 end $$;
 
 -- 출고 / 폐기
-create or replace function public.consume(p_lot bigint, p_location bigint, p_qty numeric, p_note text default '', p_type text default '출고')
+drop function if exists public.consume(bigint, bigint, numeric, text, text);
+create or replace function public.consume(p_lot bigint, p_location bigint, p_qty numeric, p_note text default '', p_type text default '출고', p_purpose text default '')
 returns void
 language plpgsql security definer set search_path = public as $$
 declare me public.profiles := public._me(); v_prod bigint;
@@ -862,8 +865,8 @@ begin
   if p_type not in ('출고','폐기') then raise exception '잘못된 유형'; end if;
   select product_id into v_prod from public.lots where id = p_lot;
   perform public._add_stock(p_lot, p_location, -p_qty);
-  insert into public.transactions(user_id, type, product_id, lot_id, from_location_id, qty, note)
-  values (me.id, p_type, v_prod, p_lot, p_location, p_qty, coalesce(p_note,''));
+  insert into public.transactions(user_id, type, product_id, lot_id, from_location_id, qty, note, purpose)
+  values (me.id, p_type, v_prod, p_lot, p_location, p_qty, coalesce(p_note,''), trim(coalesce(p_purpose,'')));
 end $$;
 
 -- 위치 이동
@@ -957,7 +960,8 @@ begin
 end $$;
 
 -- FEFO 출고: 유효기간이 빠른 재고부터 자동으로 차감. 부족하면 전체 취소.
-create or replace function public.issue_fefo(p_product bigint, p_qty numeric, p_unit text default null, p_location bigint default null, p_note text default '')
+drop function if exists public.issue_fefo(bigint, numeric, text, bigint, text);
+create or replace function public.issue_fefo(p_product bigint, p_qty numeric, p_unit text default null, p_location bigint default null, p_note text default '', p_purpose text default '')
 returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare me public.profiles := public._me(); v_unit text; remaining numeric := p_qty; c record; avail numeric; take numeric; out jsonb := '[]';
@@ -972,8 +976,9 @@ begin
     take := least(coalesce(avail, 0), remaining);
     continue when take <= 0;
     perform public._add_stock(c.lot_id, c.location_id, -take);
-    insert into public.transactions(user_id, type, product_id, lot_id, from_location_id, qty, note)
-    values (me.id, '출고', p_product, c.lot_id, c.location_id, take, 'FEFO' || case when coalesce(p_note,'') <> '' then ' / ' || p_note else '' end);
+    insert into public.transactions(user_id, type, product_id, lot_id, from_location_id, qty, note, purpose)
+    values (me.id, '출고', p_product, c.lot_id, c.location_id, take, 'FEFO' || case when coalesce(p_note,'') <> '' then ' / ' || p_note else '' end,
+            trim(coalesce(p_purpose,'')));
     out := out || jsonb_build_object('lot_id', c.lot_id, 'lot_no', c.lot_no, 'expiry_date', c.expiry_date,
              'location_path', public.location_path(c.location_id), 'take', take, 'unit', v_unit);
     remaining := remaining - take;
@@ -1216,6 +1221,82 @@ begin
     perform public._audit('설정', p_key, case p_key when 'expiry_warn_days' then '유효기간 임박 기준(일)' else p_key end, '수정',
       coalesce(v_old #>> '{}', '(없음)') || ' → ' || (p_value #>> '{}'));
   end if;
+end $$;
+
+-- ---------- 출고 용도 / Lot 추적 -------------------------------------
+
+-- 최근 1년간 쓴 출고 용도 (최근 사용순)
+create or replace function public.list_purposes() returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+begin
+  perform public._me();
+  return coalesce((select jsonb_agg(purpose order by last_used desc) from (
+      select purpose, max(created_at) as last_used from public.transactions
+      where purpose <> '' and created_at > now() - interval '1 year'
+      group by purpose order by max(created_at) desc limit 40) x), '[]');
+end $$;
+
+-- Lot 검색: Lot 번호·제품명·Cat#·회사 (재고가 0 인 지난 Lot 포함). 빈 검색어면 최근 활동순
+create or replace function public.search_lots(p_q text default '') returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare q text := '%' || lower(trim(coalesce(p_q,''))) || '%';
+begin
+  perform public._me();
+  return coalesce((select jsonb_agg(x order by x->>'last_at' desc) from (
+    select jsonb_build_object('lot_id', l.id, 'lot_no', l.lot_no, 'expiry_date', l.expiry_date, 'status', l.status, 'unit', l.unit,
+             'parent_lot_id', l.parent_lot_id, 'received_date', l.received_date,
+             'product_id', p.id, 'name', p.name, 'company', p.company, 'cat_no', p.cat_no, 'category', p.category, 'subcategory', p.subcategory,
+             'qty', coalesce((select sum(qty) from public.stock s where s.lot_id = l.id), 0),
+             'last_at', coalesce((select max(created_at) from public.transactions t where t.lot_id = l.id or t.child_lot_id = l.id), l.created_at)) as x
+    from public.lots l join public.products p on p.id = l.product_id
+    where trim(coalesce(p_q,'')) = '' or lower(l.lot_no) like q or lower(p.name) like q or lower(p.cat_no) like q or lower(p.company) like q
+    order by l.id desc limit 300) z), '[]');
+end $$;
+
+-- Lot 추적: 시작 Lot 과 연결된 재고단위 전체(소분 하위·상태 분리·같은 Lot 번호)의 이력
+create or replace function public.lot_trace(p_lot bigint) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare v_prod bigint; fam bigint[];
+begin
+  perform public._me();
+  select product_id into v_prod from public.lots where id = p_lot;
+  if v_prod is null then raise exception '재고단위를 찾을 수 없습니다.'; end if;
+  with recursive edges(a, b) as (
+      select id, parent_lot_id from public.lots where product_id = v_prod and parent_lot_id is not null
+      union all
+      select lot_id, child_lot_id from public.transactions where product_id = v_prod and child_lot_id is not null
+      union all
+      select l1.id, l2.id from public.lots l1 join public.lots l2
+        on l2.product_id = l1.product_id and l2.lot_no = l1.lot_no and l2.id <> l1.id
+      where l1.product_id = v_prod and l1.lot_no <> ''
+    ), f(id) as (
+      select p_lot
+      union
+      select case when e.a = f.id then e.b else e.a end from edges e join f on e.a = f.id or e.b = f.id
+    )
+  select array_agg(id order by id) into fam from f;
+
+  return jsonb_build_object(
+    'start', p_lot,
+    'product', (select jsonb_build_object('id', id, 'name', name, 'company', company, 'cat_no', cat_no, 'unit', unit,
+                 'category', category, 'subcategory', subcategory, 'spec', spec) from public.products where id = v_prod),
+    'lots', (select jsonb_agg(jsonb_build_object('id', l.id, 'lot_no', l.lot_no, 'expiry_date', l.expiry_date, 'status', l.status,
+               'unit', l.unit, 'factor', l.factor, 'parent_lot_id', l.parent_lot_id, 'received_date', l.received_date, 'note', l.note,
+               'qty', coalesce((select sum(qty) from public.stock s where s.lot_id = l.id), 0),
+               'locations', (select string_agg(public.location_path(s.location_id) || ' ' || public._fmt_num(s.qty), ', ')
+                             from public.stock s where s.lot_id = l.id)) order by l.id)
+             from public.lots l where l.id = any(fam)),
+    'events', coalesce((select jsonb_agg(jsonb_build_object('id', t.id, 'created_at', t.created_at, 'type', t.type,
+               'lot_id', t.lot_id, 'child_lot_id', t.child_lot_id, 'qty', t.qty, 'child_qty', t.child_qty,
+               'unit', l.unit, 'child_unit', cl.unit, 'note', t.note, 'purpose', t.purpose, 'order_id', t.order_id,
+               'from_path', public.location_path(t.from_location_id), 'to_path', public.location_path(t.to_location_id),
+               'user_name', (select name from public.profiles where id = t.user_id)) order by t.created_at, t.id)
+             from public.transactions t join public.lots l on l.id = t.lot_id left join public.lots cl on cl.id = t.child_lot_id
+             where t.lot_id = any(fam) or t.child_lot_id = any(fam)), '[]'),
+    'audits', coalesce((select jsonb_agg(jsonb_build_object('created_at', a.created_at, 'entity_id', a.entity_id, 'action', a.action,
+               'detail', a.detail, 'user_name', (select name from public.profiles where id = a.user_id)) order by a.id)
+             from public.audit_log a where a.entity = 'Lot' and a.entity_id = any(select x::text from unnest(fam) x)), '[]')
+  );
 end $$;
 
 -- ---------- 분류 관리 (관리자) ---------------------------------------

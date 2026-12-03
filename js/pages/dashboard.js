@@ -1,7 +1,7 @@
 // 대시보드
 import { store, categoryNames, esc, fmtQty, fmtDate, fmtDateTime, refreshAlertBadge } from '../ui.js';
 import { icon } from '../icons.js';
-import { openFefoIssue } from '../actions.js';
+import { openFefoIssue, scanAndIssue } from '../actions.js';
 
 export const TYPE_COLOR = { 입고: 'green', 출고: 'blue', 이동: 'gray', 소분: 'purple', 상태변경: 'gray', 실사조정: 'orange', 폐기: 'red' };
 
@@ -35,6 +35,7 @@ export async function render(root) {
     </div>
     <div class="quick">
       <a class="btn primary" href="#/receive">${icon('inbound', 16)} 입고 등록</a>
+      <button class="btn" id="q-scan">${icon('camera', 16)} 스캔 출고</button>
       <button class="btn" id="q-fefo">${icon('clock', 16)} FEFO 출고</button>
       <a class="btn" href="#/stock">${icon('boxes', 16)} 재고 현황 · 출고 · 이동</a>
       <a class="btn" href="#/excel">${icon('sheet', 16)} 엑셀 일괄등록</a>
@@ -61,4 +62,5 @@ export async function render(root) {
       </section>
     </div>`;
   root.querySelector('#q-fefo').addEventListener('click', async () => { if (await openFefoIssue()) render(root); });
+  root.querySelector('#q-scan').addEventListener('click', async () => { if (await scanAndIssue()) render(root); });
 }

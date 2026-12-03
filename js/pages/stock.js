@@ -1,11 +1,10 @@
 // 재고 현황: 왼쪽 보관위치 트리 + 재고 목록, 드래그 앤 드롭으로 이동/소분
 import { store, esc, $, $$, fmtQty, expiryBadge, statusBadge, locationTree, descendantIds, locationPath, options,
   categoryFilterOptions, matchCategory, catTag, STATUSES, debounce, daysUntil, warnDays, modal, toast, refreshAlertBadge } from '../ui.js';
-import { actionSelect, runAction, openFefoIssue } from '../actions.js';
+import { actionSelect, runAction, openFefoIssue, scanAndIssue } from '../actions.js';
 import { icon } from '../icons.js';
-import { scanWithCamera, parseBarcode } from '../scanner.js';
 
-const state = { loc: null, q: '', category: '', status: '', expiring: false };
+const state = { loc: null, q: '', category: '', status: '', expiring: false, view: 'lot', open: new Set() };
 
 export async function render(root) {
   root.innerHTML = `
@@ -16,8 +15,9 @@ export async function render(root) {
       </aside>
       <section class="card stock-main">
         <div class="toolbar">
-          <input id="f-q" type="search" placeholder="제품명, 회사, Cat#, Lot 검색" value="${esc(state.q)}">
-          <button class="btn" id="f-scan" title="바코드로 찾기">${icon('camera', 18)}</button>
+          <div class="seg view-seg"><label><input type="radio" name="view" value="lot" ${state.view === 'lot' ? 'checked' : ''}> Lot별</label><label><input type="radio" name="view" value="product" ${state.view === 'product' ? 'checked' : ''}> 제품별</label></div>
+          <input id="f-q" type="search" placeholder="제품명, 회사, Cat#, Lot, 분류 검색" value="${esc(state.q)}">
+          <button class="btn" id="f-scan" title="바코드를 찍으면 바로 출고 창이 열립니다">${icon('camera', 18)}<span class="hide-sm">스캔 출고</span></button>
           <select id="f-cat">${categoryFilterOptions(state.category)}</select>
           <select id="f-status">${options(STATUSES, state.status, '전체 상태')}</select>
           <label class="check"><input type="checkbox" id="f-exp" ${state.expiring ? 'checked' : ''}> 유효기간 임박/만료</label>
@@ -64,16 +64,38 @@ export async function render(root) {
     $('#stock-title').innerHTML = `<b>${state.loc ? esc(locationPath(state.loc)) : '전체 위치'}</b> <span class="muted">· ${list.length}건</span>`;
     const tb = $('#stock-table tbody');
     if (!list.length) { tb.innerHTML = `<tr><td colspan="7" class="muted center">표시할 재고가 없습니다.</td></tr>`; return; }
-    tb.innerHTML = list.map((r, i) => `
-      <tr draggable="true" data-i="${rows.indexOf(r)}">
-        <td class="card-title"><div class="pname">${catTag(r.category, r.subcategory)} ${esc(r.name)}</div><div class="muted small">${esc(r.company)} · ${esc(r.cat_no)}${r.spec ? ' · ' + esc(r.spec) : ''}</div></td>
+    const lotRow = (r, child = false) => `
+      <tr draggable="true" data-i="${rows.indexOf(r)}" class="${child ? 'child-row' : ''}">
+        <td class="card-title">${child ? `<div class="child-title">└ Lot <b>${esc(r.lot_no || '-')}</b>${r.parent_lot_id ? ' <span class="muted small">(소분)</span>' : ''}</div>` : `<div class="pname">${catTag(r.category, r.subcategory)} ${esc(r.name)}</div><div class="muted small">${esc(r.company)} · ${esc(r.cat_no)}${r.spec ? ' · ' + esc(r.spec) : ''}</div>`}</td>
         <td data-label="Lot">${esc(r.lot_no || '-')}${r.parent_lot_id ? ' <span class="muted small">(소분)</span>' : ''}</td>
         <td data-label="유효기간">${expiryBadge(r.expiry_date)}</td>
         <td data-label="상태">${statusBadge(r.status)}</td>
         <td data-label="위치" class="small">${esc(locationPath(r.location_id))}</td>
         <td data-label="수량" class="num card-qty"><b>${fmtQty(r.qty)}</b> ${esc(r.unit)}</td>
         <td class="card-actions"><div class="actions"><button class="btn sm" data-act="consume">출고</button>${actionSelect()}<span class="drag-handle" title="끌어서 위치로 이동">${icon('grip', 16)}</span></div></td>
-      </tr>`).join('');
+      </tr>`;
+    if (state.view === 'lot') { tb.innerHTML = list.map((r) => lotRow(r)).join(''); return; }
+    // 제품별: 제품 한 줄 + 펼치면 Lot·위치
+    const groups = new Map();
+    for (const r of list) { if (!groups.has(r.product_id)) groups.set(r.product_id, []); groups.get(r.product_id).push(r); }
+    $('#stock-title').innerHTML += ` <span class="muted">· ${groups.size}개 제품</span>`;
+    tb.innerHTML = [...groups.values()].map((g) => {
+      const r = g[0];
+      const byUnit = new Map(); g.forEach((x) => byUnit.set(x.unit, (byUnit.get(x.unit) || 0) + Number(x.qty)));
+      const qtyText = [...byUnit].map(([u, q]) => `<b>${fmtQty(q)}</b> ${esc(u)}`).join(' + ');
+      const earliest = g.map((x) => x.expiry_date).filter(Boolean).sort()[0];
+      const locs = [...new Set(g.map((x) => locationPath(x.location_id)))];
+      const open = state.open.has(r.product_id);
+      return `<tr class="group-row ${open ? 'open' : ''}" data-pid="${r.product_id}">
+          <td class="card-title"><div class="pname"><span class="caret">${open ? '▾' : '▸'}</span> ${catTag(r.category, r.subcategory)} ${esc(r.name)}</div><div class="muted small">${esc(r.company)} · ${esc(r.cat_no)}${r.spec ? ' · ' + esc(r.spec) : ''}</div></td>
+          <td data-label="Lot">${g.length}건</td>
+          <td data-label="가장 빠른 유효기간">${expiryBadge(earliest)}</td>
+          <td data-label="상태">${[...new Set(g.map((x) => x.status))].map(statusBadge).join(' ')}</td>
+          <td data-label="위치" class="small">${esc(locs.slice(0, 2).join(', '))}${locs.length > 2 ? ` 외 ${locs.length - 2}곳` : ''}</td>
+          <td data-label="합계" class="num card-qty">${qtyText}</td>
+          <td class="card-actions"><div class="actions"><button class="btn sm" data-gact="fefo">FEFO 출고</button><button class="btn sm ghost" data-gact="toggle">${open ? '접기' : 'Lot 보기'}</button></div></td>
+        </tr>${open ? g.map((x) => lotRow(x, true)).join('') : ''}`;
+    }).join('');
   };
 
   const after = async (done) => { if (done) { await load(); refreshAlertBadge(); } };
@@ -84,13 +106,8 @@ export async function render(root) {
   $('#f-status').addEventListener('change', (e) => { state.status = e.target.value; draw(); });
   $('#f-exp').addEventListener('change', (e) => { state.expiring = e.target.checked; draw(); });
 
-  $('#f-scan').addEventListener('click', async () => {
-    const raw = await scanWithCamera(); if (!raw) return;
-    const r = parseBarcode(raw);
-    const prod = r.gtin && rows.find((x) => x.gtin === r.gtin);
-    state.q = r.lot || (prod ? prod.cat_no : r.raw);
-    $('#f-q').value = state.q; draw();
-  });
+  $('#f-scan').addEventListener('click', async () => after(await scanAndIssue()));
+  root.querySelectorAll('input[name=view]').forEach((x) => x.addEventListener('change', () => { state.view = x.value; draw(); }));
   $('#f-fefo').addEventListener('click', async () => after(await openFefoIssue()));
 
   // 위치 선택
@@ -102,6 +119,13 @@ export async function render(root) {
   // 행 작업
   const tbody = $('#stock-table tbody');
   tbody.addEventListener('click', async (e) => {
+    const g = e.target.closest('tr.group-row');
+    if (g) {
+      const pid = Number(g.dataset.pid);
+      if (e.target.closest('[data-gact=fefo]')) { after(await openFefoIssue({ product_id: pid })); return; }
+      state.open.has(pid) ? state.open.delete(pid) : state.open.add(pid);
+      draw(); return;
+    }
     const b = e.target.closest('[data-act]'); if (!b) return;
     const r = rows[b.closest('tr').dataset.i];
     after(await runAction(b.dataset.act, r));

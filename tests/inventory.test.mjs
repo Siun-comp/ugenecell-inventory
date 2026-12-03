@@ -388,3 +388,45 @@ test('엑셀 부분 등록: 오류 줄만 빼고 나머지 등록, 오류 줄 �
   assert.deepEqual(names, ['Hemoglobin', 'Tip'], '실패한 줄의 제품은 남지 않음');
   assert.ok(await t.ledgerOk());
 });
+
+test('출고 용도: 직접 출고·FEFO 모두 저장, 최근 용도 목록', async () => {
+  const t = await setupDb();
+  const a = await t.loc('A');
+  const pid = await t.product({ name: 'MM', company: 'T', cat_no: 'M1' });
+  const lot = await t.rpc('receive', { p: { product_id: pid, lot_no: 'L1', expiry_date: isoDate(30), qty: 10, location_id: a } });
+  await t.rpc('consume', { p_lot: lot, p_location: a, p_qty: 2, p_purpose: 'COVID PCR 밸리데이션' });
+  await t.rpc('issue_fefo', { p_product: pid, p_qty: 3, p_purpose: 'QC-2026-12' });
+  await t.rpc('consume', { p_lot: lot, p_location: a, p_qty: 1 }); // 용도 없이도 가능
+  const tx = await t.rpc('list_transactions', { p_product: pid });
+  assert.deepEqual(tx.filter((x) => x.type === '출고').map((x) => x.purpose), ['', 'QC-2026-12', 'COVID PCR 밸리데이션']);
+  assert.deepEqual(await t.rpc('list_purposes'), ['QC-2026-12', 'COVID PCR 밸리데이션']);
+  assert.ok(await t.ledgerOk());
+});
+
+test('Lot 추적: 소분 하위 Lot·상태 분리·같은 Lot 번호를 한 흐름으로, 지난 Lot 도 검색', async () => {
+  const t = await setupDb();
+  const fz = await t.loc('냉동고'), ul = await t.loc('초저온');
+  const pid = await t.product({ name: '표준 DNA', company: 'NIST', cat_no: 'S1', category: '시료', subcategory: '표준물질' });
+  const other = await t.product({ name: '다른 제품', company: 'X', cat_no: 'X1' });
+  const root = await t.rpc('receive', { p: { product_id: pid, lot_no: 'A100', expiry_date: isoDate(100), qty: 2, location_id: fz } });
+  const child = await t.rpc('aliquot', { p_lot: root, p_from: fz, p_src_qty: 1, p_to: ul, p_count: 20, p_unit: 'tube' });
+  const opened = await t.rpc('change_status', { p_lot: root, p_location: fz, p_qty: 1, p_status: '개봉' });
+  await t.rpc('consume', { p_lot: child, p_location: ul, p_qty: 5, p_purpose: '검량선' });
+  await t.rpc('update_lot', { p: { id: child, note: '분주 완료' } });
+  // 같은 Lot 번호, 다른 유효기간으로 재입고 → 별도 재고단위지만 같은 흐름에 포함
+  const again = await t.rpc('receive', { p: { product_id: pid, lot_no: 'A100', expiry_date: isoDate(200), qty: 1, location_id: fz } });
+  await t.rpc('receive', { p: { product_id: other, lot_no: 'A100', qty: 1, location_id: fz } }); // 다른 제품의 같은 번호는 제외
+  const tr = await t.rpc('lot_trace', { p_lot: child });
+  assert.deepEqual(tr.lots.map((l) => Number(l.id)).sort((x, y) => x - y), [root, child, opened, again].map(Number).sort((x, y) => x - y));
+  assert.deepEqual(tr.events.map((e) => e.type), ['입고', '소분', '상태변경', '출고', '입고']);
+  assert.equal(tr.events.find((e) => e.type === '출고').purpose, '검량선');
+  assert.match(tr.audits[0].detail, /분주 완료/);
+  assert.equal(tr.product.subcategory, '표준물질');
+  assert.equal(Number(tr.lots.find((l) => Number(l.id) === Number(child)).qty), 15);
+  // 재고가 0 이 된 Lot 도 검색됨
+  await t.rpc('consume', { p_lot: again, p_location: fz, p_qty: 1 });
+  const found = await t.rpc('search_lots', { p_q: 'a100' });
+  assert.ok(found.some((x) => Number(x.lot_id) === Number(again) && Number(x.qty) === 0));
+  assert.ok(found.some((x) => x.name === '다른 제품'));
+  assert.ok((await t.rpc('search_lots', { p_q: '표준' })).every((x) => x.name === '표준 DNA'));
+});

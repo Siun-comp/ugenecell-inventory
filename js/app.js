@@ -1,7 +1,7 @@
 // 앱 시작, 로그인, 라우팅
 import { CONFIG } from './config.js';
 import { createBackend, isDemo } from './backend.js';
-import { store, esc, $, $$, toast, modal, refreshBootstrap, refreshAlertBadge } from './ui.js';
+import { store, esc, $, $$, toast, modal, refreshBootstrap, refreshAlertBadge, refreshPurposes } from './ui.js';
 import { icon } from './icons.js';
 
 const ROUTES = {
@@ -144,6 +144,7 @@ function renderShell() {
         <main id="page"></main>
       </div>
     </div>
+    <datalist id="purpose-list"></datalist>
     <datalist id="unit-list">${['ea', '병', 'kit', 'box', 'pack', 'rack', 'tube', 'vial', 'plate', 'bag', 'mL', 'L', 'g', 'kg', 'µL'].map((u) => `<option value="${u}">`).join('')}</datalist>`;
   bindDemoReset();
   const side = $('#sidebar');
@@ -193,6 +194,7 @@ async function start() {
   if (!b.me.active) return renderPending();
   renderShell();
   refreshAlertBadge();
+  refreshPurposes();
   route();
 }
 
