@@ -112,14 +112,14 @@ export function orderRows(orders) {
     규격: o.spec, 수량: num(o.qty), 단위: o.unit, 입고수량: num(o.received_qty), 단가: o.unit_price ?? '',
     합계: o.unit_price !== null && o.unit_price !== undefined ? num(o.unit_price * o.qty) : '',
     구매처: o.vendor, 주문번호: o.po_no, 도착예정: fmtDate(o.expected_date), 요청자: o.requester, 요청일시: fmtDateTime(o.requested_at),
-    승인자: o.approver ?? '', 사유: o.reason, 비고: o.note,
-    _tone: o.status === '반려' || o.status === '취소' ? 'gray' : o.status === '입고완료' ? 'green' : o.urgency === '긴급' ? 'red' : o.status === '요청' ? 'orange' : null,
+    '요청 수량': o.requested_qty !== null && Number(o.requested_qty) !== Number(o.qty) ? num(o.requested_qty) : '', 발주자: o.orderer ?? '', 발주일시: fmtDateTime(o.ordered_at), 사유: o.reason, 비고: o.note,
+    _tone: ['취소', '삭제'].includes(o.status) ? 'gray' : o.status === '입고완료' ? 'green' : o.urgency === '긴급' ? 'red' : o.status === '요청' ? 'orange' : o.status === '주문중' ? 'blue' : null,
   }));
 }
 export async function exportOrders(orders, label = '주문 목록') {
   await exportXlsx(`주문목록_${today()}.xlsx`, [
     { name: '주문', title: label, rows: orderRows(orders), freezeCols: 2, center: ['번호', '상태', '긴급', '분류', '단위'],
-      note: '빨강 = 긴급, 주황 = 승인 대기, 초록 = 입고완료' },
+      note: '빨강 = 긴급, 주황 = 요청 대기, 파랑 = 주문중, 초록 = 입고완료' },
   ]);
 }
 

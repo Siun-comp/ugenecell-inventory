@@ -10,7 +10,7 @@ export async function render(root) {
     store.api.rpc('list_products'), store.api.rpc('list_stock'), refreshAlertBadge(),
     store.api.rpc('list_transactions', { p_limit: 10 }), store.api.rpc('list_orders'),
   ]);
-  const openOrders = orders.filter((o) => ['요청', '승인', '주문완료'].includes(o.status));
+  const openOrders = orders.filter((o) => ['요청', '주문중'].includes(o.status));
   const un = (k) => alerts.filter((a) => a.kind === k && !a.ack);
   const active = products.filter((p) => p.active);
   const byCat = ['시약', '소모품', '시료', '기타'].map((c) => [c, active.filter((p) => p.category === c).length]);
@@ -30,7 +30,7 @@ export async function render(root) {
       ${stat('#/alerts', 'alert', un('expired').length ? 'red' : 'ok', '유효기간 만료', un('expired').length, '미확인')}
       ${stat('#/alerts', 'clock', un('expiring').length ? 'orange' : 'ok', '유효기간 임박', un('expiring').length, `${store.settings.expiry_warn_days ?? 30}일 이내 · 미확인`)}
       ${stat('#/orders', 'cart', openOrders.length ? 'brand' : 'ok', '진행 중 주문', openOrders.length,
-        `요청 ${openOrders.filter((o) => o.status === '요청').length} · 입고대기 ${openOrders.filter((o) => o.status === '주문완료').length}`)}
+        `요청 ${openOrders.filter((o) => o.status === '요청').length} · 주문중 ${openOrders.filter((o) => o.status === '주문중').length}`)}
       ${stat('#/alerts', 'trendDown', un('low').length ? 'red' : 'ok', '재고 부족', un('low').length, '최소재고 이하 · 미확인')}
     </div>
     <div class="quick">

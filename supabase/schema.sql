@@ -120,8 +120,9 @@ alter table public.alert_acks   enable row level security;
 alter table public.settings     enable row level security;
 
 -- ---------- 주문 요청 / 발주 ------------------------------------------
--- 흐름: 요청(누구나) → 승인(관리자) → 주문완료(관리자: 구매처·주문번호) → 입고(누구나, 부분입고 가능) → 입고완료
---       반려 / 취소 로 종료 가능. 모든 상태 변경은 order_events 에 남음(수정·삭제 불가).
+-- 흐름: 요청(누구나) → 발주 = 주문중(누구나, 여러 건 한 번에) → 입고(누구나, 부분입고 가능) → 입고완료
+--       취소 / 마감 / 삭제(관리자, 숨김)로 종료. 모든 변경은 order_events 에 남음(수정·삭제 불가).
+--       관리자는 승인권자가 아니라 '바로잡기' 담당 (오기 수정·발주자 정정·삭제, 모두 기록).
 create table if not exists public.orders (
   id             bigint generated always as identity primary key,
   product_id     bigint references public.products(id),     -- 미등록 새 품목이면 null (입고 시 자동 등록)
@@ -132,9 +133,10 @@ create table if not exists public.orders (
   unit           text not null,
   spec           text not null default '',
   qty            numeric not null check (qty > 0),
+  requested_qty  numeric,
   received_qty   numeric not null default 0 check (received_qty >= 0),
   urgency        text not null default '보통' check (urgency in ('보통','긴급')),
-  status         text not null default '요청' check (status in ('요청','승인','반려','주문완료','입고완료','취소')),
+  status         text not null default '요청',
   reason         text not null default '',
   vendor         text not null default '',
   po_no          text not null default '',
@@ -143,7 +145,7 @@ create table if not exists public.orders (
   note           text not null default '',
   requested_by   uuid references public.profiles(id),
   requested_at   timestamptz not null default now(),
-  approved_by    uuid references public.profiles(id),
+  approved_by    uuid references public.profiles(id),   -- (구버전 호환, 사용 안 함)
   approved_at    timestamptz,
   ordered_by     uuid references public.profiles(id),
   ordered_at     timestamptz,
@@ -151,6 +153,15 @@ create table if not exists public.orders (
 );
 create index if not exists orders_status_idx on public.orders(status);
 create index if not exists orders_product_idx on public.orders(product_id);
+
+-- 구버전(승인 단계 있던 상태값) → 새 상태값
+alter table public.orders add column if not exists requested_qty numeric;
+alter table public.orders drop constraint if exists orders_status_check;
+update public.orders set status = '요청' where status = '승인';
+update public.orders set status = '주문중' where status = '주문완료';
+update public.orders set status = '취소' where status = '반려';
+update public.orders set requested_qty = qty where requested_qty is null;
+alter table public.orders add constraint orders_status_check check (status in ('요청','주문중','입고완료','취소','삭제'));
 
 create table if not exists public.order_events (
   id         bigint generated always as identity primary key,
@@ -420,7 +431,7 @@ begin
                'product_id', p.id, 'name', p.name, 'company', p.company, 'cat_no', p.cat_no,
                'unit', p.unit, 'total', public._product_total(p.id), 'min_stock', p.min_stock,
                'open_order', (select jsonb_build_object('id', o.id, 'status', o.status, 'qty', o.qty, 'received_qty', o.received_qty)
-                              from public.orders o where o.product_id = p.id and o.status in ('요청','승인','주문완료') order by o.id desc limit 1)) as a
+                              from public.orders o where o.product_id = p.id and o.status in ('요청','주문중') order by o.id desc limit 1)) as a
       from public.products p
       where p.active and p.min_stock > 0 and public._product_total(p.id) <= p.min_stock
       union all
@@ -524,6 +535,9 @@ language sql security definer set search_path = public as $$
   insert into public.order_events(order_id, user_id, action, note) values (p_order, auth.uid(), p_action, coalesce(p_note,''));
 $$;
 
+create or replace function public._fmt_num(v numeric) returns text
+language sql immutable as $$ select case when v is null then '-' else trim(trailing '.' from trim(trailing '0' from v::text)) end $$;
+
 create or replace function public.create_order(p jsonb) returns bigint
 language plpgsql security definer set search_path = public as $$
 declare me public.profiles := public._me(); prod public.products; v_id bigint; v_qty numeric := nullif(p->>'qty','')::numeric;
@@ -539,78 +553,133 @@ begin
     end if;
     select * into prod from public.products where company = trim(p->>'company') and cat_no = trim(p->>'cat_no');
   end if;
-  insert into public.orders(product_id, category, item_name, company, cat_no, unit, spec, qty, urgency, reason, vendor, note, requested_by)
+  insert into public.orders(product_id, category, item_name, company, cat_no, unit, spec, qty, requested_qty, urgency, reason, vendor, note, requested_by)
   values (prod.id,
           coalesce(prod.category, nullif(p->>'category',''), '시약'),
           coalesce(prod.name, trim(p->>'item_name')), coalesce(prod.company, trim(p->>'company')),
           coalesce(prod.cat_no, trim(p->>'cat_no')), coalesce(prod.unit, trim(p->>'unit')),
-          coalesce(prod.spec, coalesce(p->>'spec','')), v_qty,
+          coalesce(prod.spec, coalesce(p->>'spec','')), v_qty, v_qty,
           coalesce(nullif(p->>'urgency',''), '보통'), coalesce(p->>'reason',''), coalesce(p->>'vendor',''),
           coalesce(p->>'note',''), me.id)
   returning id into v_id;
-  perform public._order_event(v_id, '요청', v_qty || ' ' || coalesce(prod.unit, trim(p->>'unit')) || case when coalesce(p->>'reason','') <> '' then ' / ' || (p->>'reason') else '' end);
+  perform public._order_event(v_id, '요청', public._fmt_num(v_qty) || ' ' || coalesce(prod.unit, trim(p->>'unit'))
+    || case when coalesce(p->>'reason','') <> '' then ' / ' || (p->>'reason') else '' end);
   return v_id;
 end $$;
 
--- p_action: approve | reject | order | cancel | close | edit
+-- 여러 건 한 번에 발주(주문중으로). p = { vendor, po_no, expected_date, note, items: [{id, qty, unit_price, vendor, po_no}] }
+create or replace function public.place_orders(p jsonb) returns int
+language plpgsql security definer set search_path = public as $$
+declare me public.profiles := public._me(); it jsonb; o public.orders; v_qty numeric; n int := 0;
+        v_vendor text; v_po text; v_price numeric; msg text;
+begin
+  if jsonb_array_length(coalesce(p->'items','[]')) = 0 then raise exception '발주할 항목을 선택하세요.'; end if;
+  for it in select * from jsonb_array_elements(p->'items') order by (value->>'id')::bigint loop
+    select * into o from public.orders where id = (it->>'id')::bigint for update;
+    if o.id is null then raise exception '주문을 찾을 수 없습니다. (#%)', it->>'id'; end if;
+    if o.status <> '요청' then raise exception '주문 #%은(는) 이미 % 상태입니다. 목록을 새로고침하세요.', o.id, o.status; end if;
+    v_qty := coalesce(nullif(it->>'qty','')::numeric, o.qty);
+    perform public._check_qty(v_qty);
+    v_vendor := coalesce(nullif(trim(it->>'vendor'),''), nullif(trim(p->>'vendor'),''), o.vendor);
+    v_po := coalesce(nullif(trim(it->>'po_no'),''), nullif(trim(p->>'po_no'),''), o.po_no);
+    v_price := coalesce(nullif(it->>'unit_price','')::numeric, o.unit_price);
+    update public.orders set status = '주문중', qty = v_qty, vendor = v_vendor, po_no = v_po, unit_price = v_price,
+      expected_date = coalesce(nullif(p->>'expected_date','')::date, expected_date),
+      ordered_by = me.id, ordered_at = now()
+    where id = o.id;
+    msg := concat_ws(' / ',
+      case when v_qty <> o.qty then '수량 ' || public._fmt_num(o.qty) || ' → ' || public._fmt_num(v_qty) || ' ' || o.unit end,
+      nullif(v_vendor,''), nullif(v_po,''),
+      case when nullif(p->>'expected_date','') is not null then '도착예정 ' || (p->>'expected_date') end,
+      nullif(trim(coalesce(p->>'note','')),''));
+    perform public._order_event(o.id, '발주', coalesce(msg,''));
+    n := n + 1;
+  end loop;
+  return n;
+end $$;
+
+-- p_action: cancel | close | edit | admin_fix | delete
 create or replace function public.order_action(p_id bigint, p_action text, p jsonb default '{}') returns void
 language plpgsql security definer set search_path = public as $$
-declare me public.profiles := public._me(); o public.orders; is_admin boolean := me.role = 'admin'; v_note text := coalesce(p->>'note','');
+declare me public.profiles := public._me(); o public.orders; is_admin boolean := me.role = 'admin';
+        v_note text := trim(coalesce(p->>'note','')); changes text[] := '{}'; v_new_by uuid; nm_old text; nm_new text;
 begin
   select * into o from public.orders where id = p_id for update;
   if o.id is null then raise exception '주문을 찾을 수 없습니다.'; end if;
+  if o.status = '삭제' and p_action <> 'admin_fix' then raise exception '삭제된 주문입니다.'; end if;
 
-  if p_action = 'approve' then
-    if not is_admin then raise exception '관리자만 승인할 수 있습니다.'; end if;
-    if o.status <> '요청' then raise exception '요청 상태에서만 승인할 수 있습니다. (현재: %)', o.status; end if;
-    update public.orders set status = '승인', approved_by = me.id, approved_at = now() where id = p_id;
-    perform public._order_event(p_id, '승인', v_note);
-
-  elsif p_action = 'reject' then
-    if not is_admin then raise exception '관리자만 반려할 수 있습니다.'; end if;
-    if o.status not in ('요청','승인') then raise exception '요청/승인 상태에서만 반려할 수 있습니다. (현재: %)', o.status; end if;
-    if trim(v_note) = '' then raise exception '반려 사유를 입력하세요.'; end if;
-    update public.orders set status = '반려', closed_at = now() where id = p_id;
-    perform public._order_event(p_id, '반려', v_note);
-
-  elsif p_action = 'order' then
-    if not is_admin then raise exception '관리자만 발주 처리할 수 있습니다.'; end if;
-    if o.status not in ('요청','승인') then raise exception '요청/승인 상태에서만 발주할 수 있습니다. (현재: %)', o.status; end if;
-    update public.orders set status = '주문완료', ordered_by = me.id, ordered_at = now(),
-      approved_by = coalesce(approved_by, me.id), approved_at = coalesce(approved_at, now()),
-      vendor = coalesce(nullif(p->>'vendor',''), vendor), po_no = coalesce(p->>'po_no', po_no),
-      unit_price = coalesce(nullif(p->>'unit_price','')::numeric, unit_price),
-      expected_date = coalesce(nullif(p->>'expected_date','')::date, expected_date)
-    where id = p_id;
-    perform public._order_event(p_id, '주문완료', concat_ws(' / ', nullif(p->>'vendor',''), nullif(p->>'po_no',''),
-      case when nullif(p->>'expected_date','') is not null then '도착예정 ' || (p->>'expected_date') end, nullif(v_note,'')));
-
-  elsif p_action = 'cancel' then
-    if o.status in ('반려','입고완료','취소') then raise exception '이미 종료된 주문입니다.'; end if;
-    if o.received_qty > 0 then raise exception '일부 입고된 주문은 취소할 수 없습니다. 관리자가 마감하세요.'; end if;
-    if not (is_admin or (o.requested_by = me.id and o.status = '요청')) then
-      raise exception '요청자는 승인 전까지만 취소할 수 있습니다. 이후는 관리자가 취소합니다.';
-    end if;
+  if p_action = 'cancel' then
+    if o.status not in ('요청','주문중') then raise exception '이미 종료된 주문입니다. (현재: %)', o.status; end if;
+    if o.received_qty > 0 then raise exception '일부 입고된 주문은 취소 대신 "마감"하세요.'; end if;
+    if o.requested_by is distinct from me.id and v_note = '' then raise exception '다른 사람의 요청을 취소할 때는 사유를 입력하세요.'; end if;
     update public.orders set status = '취소', closed_at = now() where id = p_id;
     perform public._order_event(p_id, '취소', v_note);
 
   elsif p_action = 'close' then
-    if not is_admin then raise exception '관리자만 마감할 수 있습니다.'; end if;
-    if o.status <> '주문완료' then raise exception '주문완료 상태에서만 마감할 수 있습니다.'; end if;
+    if o.status <> '주문중' then raise exception '주문중 상태에서만 마감할 수 있습니다.'; end if;
+    if v_note = '' then raise exception '마감 사유를 입력하세요. (예: 나머지 품절, 단종)'; end if;
     update public.orders set status = '입고완료', closed_at = now() where id = p_id;
-    perform public._order_event(p_id, '마감', o.received_qty || '/' || o.qty || ' ' || o.unit || ' 입고 후 마감' || case when v_note <> '' then ' / ' || v_note else '' end);
+    perform public._order_event(p_id, '마감', public._fmt_num(o.received_qty) || '/' || public._fmt_num(o.qty) || ' ' || o.unit || ' 입고 후 마감 / ' || v_note);
 
-  elsif p_action = 'edit' then
-    if o.status in ('반려','입고완료','취소') then raise exception '종료된 주문은 수정할 수 없습니다.'; end if;
-    if not (is_admin or (o.requested_by = me.id and o.status = '요청')) then raise exception '수정 권한이 없습니다.'; end if;
-    if nullif(p->>'qty','') is not null then perform public._check_qty((p->>'qty')::numeric); end if;
+  elsif p_action = 'edit' then   -- 요청자 본인: 발주 전까지 수량·긴급도·사유·비고 수정
+    if o.status <> '요청' then raise exception '발주 전(요청 상태)에만 수정할 수 있습니다.'; end if;
+    if o.requested_by is distinct from me.id then raise exception '본인 요청만 수정할 수 있습니다.'; end if;
+    if nullif(p->>'qty','') is not null then
+      perform public._check_qty((p->>'qty')::numeric);
+      if (p->>'qty')::numeric <> o.qty then changes := changes || ('수량 ' || public._fmt_num(o.qty) || ' → ' || public._fmt_num((p->>'qty')::numeric)); end if;
+    end if;
     update public.orders set qty = coalesce(nullif(p->>'qty','')::numeric, qty), urgency = coalesce(nullif(p->>'urgency',''), urgency),
-      reason = coalesce(p->>'reason', reason), vendor = coalesce(p->>'vendor', vendor), note = coalesce(p->>'note', note),
-      po_no = case when is_admin then coalesce(p->>'po_no', po_no) else po_no end,
-      unit_price = case when is_admin and p ? 'unit_price' then nullif(p->>'unit_price','')::numeric else unit_price end,
-      expected_date = case when p ? 'expected_date' then nullif(p->>'expected_date','')::date else expected_date end
+      reason = coalesce(p->>'reason', reason), note = coalesce(p->>'note', note), vendor = coalesce(p->>'vendor', vendor)
     where id = p_id;
-    perform public._order_event(p_id, '수정', v_note);
+    perform public._order_event(p_id, '수정', array_to_string(changes || nullif(v_note,''), ' / '));
+
+  elsif p_action = 'admin_fix' then   -- 관리자 바로잡기: 바뀐 항목을 '이전 → 이후'로 기록
+    if not is_admin then raise exception '관리자만 정정할 수 있습니다.'; end if;
+    if v_note = '' then raise exception '정정 사유를 입력하세요.'; end if;
+    if nullif(p->>'qty','') is not null and (p->>'qty')::numeric <> o.qty then
+      perform public._check_qty((p->>'qty')::numeric);
+      if (p->>'qty')::numeric < o.received_qty then raise exception '이미 입고된 수량(%)보다 작게 할 수 없습니다.', o.received_qty; end if;
+      changes := changes || ('수량 ' || public._fmt_num(o.qty) || ' → ' || public._fmt_num((p->>'qty')::numeric));
+    end if;
+    if p ? 'vendor' and coalesce(p->>'vendor','') <> o.vendor then changes := changes || ('구매처 "' || o.vendor || '" → "' || (p->>'vendor') || '"'); end if;
+    if p ? 'po_no' and coalesce(p->>'po_no','') <> o.po_no then changes := changes || ('주문번호 "' || o.po_no || '" → "' || (p->>'po_no') || '"'); end if;
+    if p ? 'unit_price' and nullif(p->>'unit_price','')::numeric is distinct from o.unit_price then
+      changes := changes || ('단가 ' || public._fmt_num(o.unit_price) || ' → ' || public._fmt_num(nullif(p->>'unit_price','')::numeric)); end if;
+    if p ? 'expected_date' and nullif(p->>'expected_date','')::date is distinct from o.expected_date then
+      changes := changes || ('도착예정 ' || coalesce(o.expected_date::text,'-') || ' → ' || coalesce(nullif(p->>'expected_date',''),'-')); end if;
+    if p ? 'urgency' and coalesce(nullif(p->>'urgency',''), o.urgency) <> o.urgency then changes := changes || ('긴급도 ' || o.urgency || ' → ' || (p->>'urgency')); end if;
+    if nullif(p->>'ordered_by','') is not null and (p->>'ordered_by')::uuid is distinct from o.ordered_by then
+      v_new_by := (p->>'ordered_by')::uuid;
+      select name into nm_old from public.profiles where id = o.ordered_by;
+      select name into nm_new from public.profiles where id = v_new_by;
+      if nm_new is null then raise exception '발주자로 지정할 사용자를 찾을 수 없습니다.'; end if;
+      changes := changes || ('발주자 ' || coalesce(nm_old,'-') || ' → ' || nm_new);
+    end if;
+    if nullif(p->>'requested_by','') is not null and (p->>'requested_by')::uuid is distinct from o.requested_by then
+      select name into nm_old from public.profiles where id = o.requested_by;
+      select name into nm_new from public.profiles where id = (p->>'requested_by')::uuid;
+      if nm_new is null then raise exception '요청자로 지정할 사용자를 찾을 수 없습니다.'; end if;
+      changes := changes || ('요청자 ' || coalesce(nm_old,'-') || ' → ' || nm_new);
+    end if;
+    if cardinality(changes) = 0 then raise exception '바뀐 내용이 없습니다.'; end if;
+    update public.orders set
+      qty = coalesce(nullif(p->>'qty','')::numeric, qty),
+      vendor = case when p ? 'vendor' then coalesce(p->>'vendor','') else vendor end,
+      po_no = case when p ? 'po_no' then coalesce(p->>'po_no','') else po_no end,
+      unit_price = case when p ? 'unit_price' then nullif(p->>'unit_price','')::numeric else unit_price end,
+      expected_date = case when p ? 'expected_date' then nullif(p->>'expected_date','')::date else expected_date end,
+      urgency = coalesce(nullif(p->>'urgency',''), urgency),
+      ordered_by = coalesce(v_new_by, ordered_by),
+      requested_by = coalesce(nullif(p->>'requested_by','')::uuid, requested_by)
+    where id = p_id;
+    perform public._order_event(p_id, '관리자 정정', array_to_string(changes, ' / ') || ' / 사유: ' || v_note);
+
+  elsif p_action = 'delete' then
+    if not is_admin then raise exception '관리자만 삭제할 수 있습니다.'; end if;
+    if v_note = '' then raise exception '삭제 사유를 입력하세요.'; end if;
+    if o.received_qty > 0 then raise exception '입고 기록이 있는 주문은 삭제할 수 없습니다. 마감하세요.'; end if;
+    update public.orders set status = '삭제', closed_at = now() where id = p_id;
+    perform public._order_event(p_id, '삭제', '이전 상태: ' || o.status || ' / 사유: ' || v_note);
   else
     raise exception '알 수 없는 작업: %', p_action;
   end if;
@@ -624,7 +693,7 @@ begin
   perform public._check_qty(v_qty);
   select * into o from public.orders where id = p_order for update;
   if o.id is null then raise exception '주문을 찾을 수 없습니다.'; end if;
-  if o.status not in ('승인','주문완료') then raise exception '승인 또는 주문완료 상태에서만 입고할 수 있습니다. (현재: %)', o.status; end if;
+  if o.status not in ('요청','주문중') then raise exception '요청 또는 주문중 상태에서만 입고할 수 있습니다. (현재: %)', o.status; end if;
   v_pid := o.product_id;
   if v_pid is null then
     select id into v_pid from public.products where company = o.company and cat_no = o.cat_no;
@@ -637,36 +706,36 @@ begin
   v_lot := public.receive(p || jsonb_build_object('product_id', v_pid, 'order_id', p_order,
              'note', '주문 #' || p_order || case when coalesce(p->>'note','') <> '' then ' / ' || (p->>'note') else '' end));
   update public.orders set received_qty = received_qty + v_qty,
-    status = case when received_qty + v_qty >= qty then '입고완료' else '주문완료' end,
+    status = case when received_qty + v_qty >= qty then '입고완료' else '주문중' end,
     closed_at = case when received_qty + v_qty >= qty then now() else closed_at end,
     ordered_at = coalesce(ordered_at, now()), ordered_by = coalesce(ordered_by, me.id)
   where id = p_order;
-  perform public._order_event(p_order, '입고', v_qty || ' ' || o.unit || ' (누적 ' || (o.received_qty + v_qty) || '/' || o.qty || ')');
+  perform public._order_event(p_order, '입고', public._fmt_num(v_qty) || ' ' || o.unit || ' (누적 ' || public._fmt_num(o.received_qty + v_qty) || '/' || public._fmt_num(o.qty) || ')');
   return v_lot;
 end $$;
 
 create or replace function public.list_orders() returns jsonb
 language plpgsql stable security definer set search_path = public as $$
+declare me public.profiles := public._me();
 begin
-  perform public._me();
   return coalesce((
     select jsonb_agg(to_jsonb(o) || jsonb_build_object(
         'requester', (select name from public.profiles where id = o.requested_by),
-        'approver', (select name from public.profiles where id = o.approved_by),
         'orderer', (select name from public.profiles where id = o.ordered_by),
         'stock_total', case when o.product_id is not null then public._product_total(o.product_id) end,
         'min_stock', (select min_stock from public.products where id = o.product_id))
-      order by case o.status when '요청' then 0 when '승인' then 1 when '주문완료' then 2 else 3 end,
+      order by case o.status when '요청' then 0 when '주문중' then 1 else 2 end,
                case o.urgency when '긴급' then 0 else 1 end, o.requested_at desc)
-    from public.orders o), '[]');
+    from public.orders o where o.status <> '삭제' or me.role = 'admin'), '[]');
 end $$;
 
 create or replace function public.get_order(p_id bigint) returns jsonb
 language plpgsql stable security definer set search_path = public as $$
+declare me public.profiles := public._me();
 begin
-  perform public._me();
   return (select to_jsonb(o) || jsonb_build_object(
       'requester', (select name from public.profiles where id = o.requested_by),
+      'orderer', (select name from public.profiles where id = o.ordered_by),
       'events', coalesce((select jsonb_agg(jsonb_build_object('created_at', e.created_at, 'action', e.action, 'note', e.note,
                    'user_name', (select name from public.profiles where id = e.user_id)) order by e.id)
                  from public.order_events e where e.order_id = o.id), '[]'),
@@ -674,7 +743,15 @@ begin
                    'expiry_date', l.expiry_date, 'location', public.location_path(t.to_location_id),
                    'user_name', (select name from public.profiles where id = t.user_id)) order by t.id)
                  from public.transactions t join public.lots l on l.id = t.lot_id where t.order_id = o.id), '[]'))
-    from public.orders o where o.id = p_id);
+    from public.orders o where o.id = p_id and (o.status <> '삭제' or me.role = 'admin'));
+end $$;
+
+-- 주문 화면용: 발주자/요청자 정정 시 고를 사용자 목록 (관리자)
+create or replace function public.list_people() returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+begin
+  perform public._require_admin();
+  return coalesce((select jsonb_agg(jsonb_build_object('id', id, 'name', name, 'active', active) order by active desc, name) from public.profiles), '[]');
 end $$;
 
 -- 출고 / 폐기

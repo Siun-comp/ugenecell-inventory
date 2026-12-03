@@ -154,8 +154,8 @@ export async function refreshAlertBadge() {
     const el = $('#alert-badge');
     if (el) { el.textContent = store.alertCount; el.hidden = store.alertCount === 0; }
     store.api.rpc('list_orders').then((orders) => {
-      // 관리자: 처리할 주문(요청), 모두: 입고 대기(주문완료)
-      const n = orders.filter((o) => (store.me?.role === 'admin' && o.status === '요청') || o.status === '주문완료').length;
+      // 발주를 기다리는 요청 건수
+      const n = orders.filter((o) => o.status === '요청').length;
       const ob = $('#order-badge'); if (ob) { ob.textContent = n; ob.hidden = n === 0; }
     }).catch(() => {});
     return alerts;

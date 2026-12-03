@@ -393,3 +393,22 @@ label[hidden] { display: none; }
 .fefo-table td.take { color: var(--brand); }
 .fefo-table td { white-space: normal; }
 .export-list .btn { flex-direction: column; align-items: flex-start; gap: 2px; height: auto; padding: 10px 14px; text-align: left; white-space: normal; }
+
+/* 주문: 다중 선택 발주 */
+.bulk-bar { display: flex; align-items: center; gap: 12px; padding: 10px 12px; margin-bottom: 10px; border: 1px solid var(--brand-soft); background: var(--brand-softer); border-radius: var(--radius-sm); position: sticky; top: 8px; z-index: 5; }
+.bulk-bar[hidden] { display: none; }
+.bulk-bar .btn { margin-left: auto; }
+.pick-cell { width: 36px; text-align: center; cursor: pointer; }
+.pick-cell input { width: 18px; height: 18px; }
+.table tr.picked td { background: var(--brand-softer); }
+.tab-n { font-size: 11px; color: var(--brand); font-weight: 700; }
+.tab-n:empty { display: none; }
+.place-table input { height: 32px; width: 100%; min-width: 70px; }
+.place-table .qty-in { text-align: right; max-width: 110px; }
+.danger-zone { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border: 1px dashed var(--red); border-radius: var(--radius-sm); color: var(--muted); font-size: 12.5px; }
+@media (max-width: 640px) {
+  .table.cardify td.pick-cell { grid-column: 1 / -1; text-align: left; }
+  .bulk-bar { top: 56px; flex-wrap: wrap; }
+  .place-table .qty-in { max-width: none; }
+}
+.nav-badge[hidden] { display: none; }

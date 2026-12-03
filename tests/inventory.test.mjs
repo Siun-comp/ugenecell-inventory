@@ -207,61 +207,91 @@ test('장부 대조는 기록 없이 바뀐 재고를 잡아낸다', async () =>
   assert.deepEqual(r.mismatches.map((m) => [Number(m.ledger_qty), Number(m.stock_qty)]), [[5, 4]]);
 });
 
-test('주문: 요청 → 승인 → 발주 → 부분입고 3/5 → 입고 2 → 입고완료, 기록 연결', async () => {
+test('주문: 요청 → 여러 건 한 번에 발주(수량 수정) → 부분입고 → 입고완료, 기록 연결', async () => {
   const t = await setupDb();
   const a = await t.loc('A');
-  const pid = await t.product({ name: 'Taq', company: 'T', cat_no: 'TQ', min_stock: 5 });
+  const p1 = await t.product({ name: 'Taq', company: 'T', cat_no: 'TQ', min_stock: 5 });
+  const p2 = await t.product({ name: 'Tip', company: 'A', cat_no: 'TP', unit: 'rack' });
   t.as('member');
-  const oid = Number(await t.rpc('create_order', { p: { product_id: pid, qty: 5, urgency: '긴급', reason: '재고 부족' } }));
-  await rejects(t.rpc('order_action', { p_id: oid, p_action: 'approve' }), /관리자만/);
+  const o1 = Number(await t.rpc('create_order', { p: { product_id: p1, qty: 5, urgency: '긴급', reason: '재고 부족' } }));
+  const o2 = Number(await t.rpc('create_order', { p: { product_id: p2, qty: 10 } }));
   // 재고부족 경고에 진행 중 주문 표시
-  const low = (await t.rpc('get_alerts')).find((x) => x.kind === 'low' && x.product_id === pid);
-  assert.equal(low.open_order.id, oid);
-  t.as('admin');
-  await t.rpc('order_action', { p_id: oid, p_action: 'approve' });
-  await t.rpc('order_action', { p_id: oid, p_action: 'order', p: { vendor: '코리아바이오', po_no: 'PO-1', expected_date: isoDate(7), unit_price: 120000 } });
-  t.as('member');
-  await t.rpc('receive_order', { p_order: oid, p: { qty: 3, lot_no: 'L1', expiry_date: isoDate(200), location_id: a } });
-  let o = await t.rpc('get_order', { p_id: oid });
-  assert.equal(o.status, '주문완료'); assert.equal(Number(o.received_qty), 3);
-  await rejects(t.rpc('order_action', { p_id: oid, p_action: 'cancel' }), /일부 입고된 주문/);
-  await t.rpc('receive_order', { p_order: oid, p: { qty: 2, lot_no: 'L1', expiry_date: isoDate(200), location_id: a } });
-  o = await t.rpc('get_order', { p_id: oid });
-  assert.equal(o.status, '입고완료');
-  assert.equal(o.vendor, '코리아바이오');
-  assert.deepEqual(o.events.map((e) => e.action), ['요청', '승인', '주문완료', '입고', '입고']);
-  assert.equal(o.receipts.length, 2);
-  assert.equal(await t.total(pid), 5);
-  await rejects(t.rpc('receive_order', { p_order: oid, p: { qty: 1, location_id: a } }), /승인 또는 주문완료/);
+  assert.equal((await t.rpc('get_alerts')).find((x) => x.kind === 'low' && x.product_id === p1).open_order.id, o1);
+  // 관리자가 아니어도 발주 가능 (승인 단계 없음). 발주 직전 수량 6으로 변경
+  const n = await t.rpc('place_orders', { p: { vendor: '코리아바이오', po_no: 'PO-1', expected_date: isoDate(7),
+    items: [{ id: o1, qty: 6, unit_price: 120000 }, { id: o2, vendor: '다른업체' }] } });
+  assert.equal(n, 2);
+  let d1 = await t.rpc('get_order', { p_id: o1 });
+  assert.equal(d1.status, '주문중'); assert.equal(Number(d1.qty), 6); assert.equal(Number(d1.requested_qty), 5);
+  assert.equal(d1.orderer, '연구원'); assert.equal(d1.vendor, '코리아바이오');
+  assert.match(d1.events.at(-1).note, /수량 5 → 6/);
+  assert.equal((await t.rpc('get_order', { p_id: o2 })).vendor, '다른업체', '줄별 구매처가 공통값보다 우선');
+  await rejects(t.rpc('place_orders', { p: { items: [{ id: o1 }] } }), /이미 주문중/);
+  // 부분 입고 후 입고완료
+  await t.rpc('receive_order', { p_order: o1, p: { qty: 4, lot_no: 'L1', expiry_date: isoDate(200), location_id: a } });
+  await rejects(t.rpc('order_action', { p_id: o1, p_action: 'cancel' }), /마감/);
+  await t.rpc('receive_order', { p_order: o1, p: { qty: 2, lot_no: 'L1', expiry_date: isoDate(200), location_id: a } });
+  d1 = await t.rpc('get_order', { p_id: o1 });
+  assert.equal(d1.status, '입고완료');
+  assert.deepEqual(d1.events.map((e) => e.action), ['요청', '발주', '입고', '입고']);
+  assert.equal(d1.receipts.length, 2);
+  assert.equal(await t.total(p1), 6);
+  // 부분 입고 후 마감: 누구나, 사유 필수
+  await t.rpc('receive_order', { p_order: o2, p: { qty: 8, location_id: a } });
+  await rejects(t.rpc('order_action', { p_id: o2, p_action: 'close' }), /사유/);
+  await t.rpc('order_action', { p_id: o2, p_action: 'close', p: { note: '2개 품절' } });
+  assert.equal((await t.rpc('get_order', { p_id: o2 })).status, '입고완료');
   assert.ok(await t.ledgerOk());
 });
 
-test('주문: 미등록 새 품목은 입고 시 제품 자동 등록, 반려/취소 권한', async () => {
+test('주문: 취소 규칙, 요청자 수정, 새 품목 자동 등록', async () => {
   const t = await setupDb();
   const a = await t.loc('A');
   t.as('member');
-  const oid = Number(await t.rpc('create_order', { p: { item_name: 'New Kit', company: 'NEB', cat_no: 'E1234', unit: 'kit', qty: 2, category: '시약' } }));
+  const oid = Number(await t.rpc('create_order', { p: { item_name: 'New Kit', company: 'NEB', cat_no: 'E1234', unit: 'kit', qty: 2 } }));
   await rejects(t.rpc('create_order', { p: { item_name: 'x', qty: 1 } }), /새 품목은/);
+  await t.rpc('order_action', { p_id: oid, p_action: 'edit', p: { qty: 3, note: '한 개 더' } });
+  assert.equal(Number((await t.rpc('get_order', { p_id: oid })).qty), 3);
   t.as('admin');
-  await t.rpc('order_action', { p_id: oid, p_action: 'order', p: { vendor: 'V' } }); // 승인 생략하고 바로 발주 가능
-  await t.rpc('receive_order', { p_order: oid, p: { qty: 2, location_id: a } });
+  await rejects(t.rpc('order_action', { p_id: oid, p_action: 'edit', p: { qty: 4 } }), /본인 요청만/);
+  await t.rpc('place_orders', { p: { items: [{ id: oid }] } });
+  await t.rpc('receive_order', { p_order: oid, p: { qty: 3, location_id: a } });
   const prod = (await t.rpc('list_products')).find((p) => p.cat_no === 'E1234');
-  assert.equal(prod.name, 'New Kit'); assert.equal(Number(prod.total), 2);
-
+  assert.equal(prod.name, 'New Kit'); assert.equal(Number(prod.total), 3);
+  // 남의 요청 취소는 사유 필요, 본인 요청은 바로 취소
   t.as('member');
   const o2 = Number(await t.rpc('create_order', { p: { product_id: prod.id, qty: 1 } }));
   const o3 = Number(await t.rpc('create_order', { p: { product_id: prod.id, qty: 1 } }));
+  await t.rpc('order_action', { p_id: o2, p_action: 'cancel' });
   t.as('admin');
-  await rejects(t.rpc('order_action', { p_id: o2, p_action: 'reject' }), /반려 사유/);
-  await t.rpc('order_action', { p_id: o2, p_action: 'reject', p: { note: '중복 요청' } });
-  await t.rpc('order_action', { p_id: o3, p_action: 'approve' });
-  t.as('member');
-  await rejects(t.rpc('order_action', { p_id: o3, p_action: 'cancel' }), /승인 전까지만/);
-  t.as('admin');
-  await t.rpc('order_action', { p_id: o3, p_action: 'cancel', p: { note: '불필요' } });
-  const list = await t.rpc('list_orders');
-  assert.deepEqual(list.map((x) => [x.id, x.status]).sort(), [[oid, '입고완료'], [o2, '반려'], [o3, '취소']].sort());
+  await rejects(t.rpc('order_action', { p_id: o3, p_action: 'cancel' }), /사유/);
+  await t.rpc('order_action', { p_id: o3, p_action: 'cancel', p: { note: '중복 요청' } });
+  assert.deepEqual((await t.rpc('list_orders')).map((x) => [x.id, x.status]).sort(), [[oid, '입고완료'], [o2, '취소'], [o3, '취소']].sort());
   await rejects(t.db.query(`delete from public.order_events`), /수정하거나 삭제할 수 없습니다/);
+});
+
+test('주문: 관리자 정정·삭제는 관리자만, 모든 변경이 이전 → 이후로 기록', async () => {
+  const t = await setupDb();
+  const pid = await t.product({ name: 'Buf', company: 'S', cat_no: 'B1' });
+  t.as('member');
+  const oid = Number(await t.rpc('create_order', { p: { product_id: pid, qty: 2 } }));
+  await t.rpc('place_orders', { p: { vendor: 'V1', items: [{ id: oid }] } });
+  await rejects(t.rpc('order_action', { p_id: oid, p_action: 'admin_fix', p: { qty: 3, note: 'x' } }), /관리자만/);
+  await rejects(t.rpc('order_action', { p_id: oid, p_action: 'delete', p: { note: 'x' } }), /관리자만/);
+  t.as('admin');
+  await rejects(t.rpc('order_action', { p_id: oid, p_action: 'admin_fix', p: { qty: 3 } }), /사유/);
+  await t.rpc('order_action', { p_id: oid, p_action: 'admin_fix', p: { qty: 3, vendor: 'V2', ordered_by: t.users.admin, note: '오기 수정' } });
+  const d = await t.rpc('get_order', { p_id: oid });
+  assert.equal(Number(d.qty), 3); assert.equal(d.vendor, 'V2'); assert.equal(d.orderer, '관리자');
+  const ev = d.events.at(-1);
+  assert.equal(ev.action, '관리자 정정');
+  assert.match(ev.note, /수량 2 → 3/); assert.match(ev.note, /구매처 "V1" → "V2"/); assert.match(ev.note, /발주자 연구원 → 관리자/); assert.match(ev.note, /사유: 오기 수정/);
+  await rejects(t.rpc('order_action', { p_id: oid, p_action: 'admin_fix', p: { note: '변경 없음' } }), /바뀐 내용이 없습니다/);
+  await t.rpc('order_action', { p_id: oid, p_action: 'delete', p: { note: '잘못 등록' } });
+  assert.equal((await t.rpc('get_order', { p_id: oid })).status, '삭제', '관리자는 삭제 건도 조회');
+  t.as('member');
+  assert.equal((await t.rpc('list_orders')).length, 0, '일반 사용자 목록에서는 숨김');
+  assert.equal(await t.rpc('get_order', { p_id: oid }), null);
 });
 
 test('바코드: GTIN 정규화·연결·중복 방지', async () => {
