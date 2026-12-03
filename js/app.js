@@ -69,13 +69,14 @@ function renderLogin(mode = 'login', msg = '') {
       <form id="auth-form" class="form">
         ${mode === 'signup' ? '<label>이름<input name="name" required autocomplete="name" placeholder="기록에 표시될 이름"></label>' : ''}
         <label>이메일<input name="email" type="email" required autocomplete="username" placeholder="name@company.com"></label>
-        <label>비밀번호<input name="password" type="password" required minlength="6" autocomplete="${mode === 'signup' ? 'new-password' : 'current-password'}" placeholder="6자 이상"></label>
+        <label>비밀번호<input name="password" type="password" required ${mode === 'signup' ? 'minlength="8"' : ''} autocomplete="${mode === 'signup' ? 'new-password' : 'current-password'}" placeholder="${mode === 'signup' ? '8자 이상, 영문+숫자' : ''}"></label>
         <p class="form-error" ${msg ? '' : 'hidden'}>${esc(msg)}</p>
         <button class="btn primary block lg">${mode === 'signup' ? '가입 신청' : '로그인'}</button>
       </form>
       <p class="switch">${mode === 'signup'
         ? '이미 계정이 있나요? <a href="javascript:void 0" data-m="login">로그인</a>'
         : '처음 사용하나요? <a href="javascript:void 0" data-m="signup">가입 신청</a>'}</p>
+      ${mode === 'login' ? '<p class="muted small center">비밀번호를 잊었으면 관리자에게 <b>임시 비밀번호</b>를 요청하세요.</p>' : ''}
       ${isDemo ? '<div class="demo-accounts"><b>체험 계정</b><br>admin@demo.lab / demo1234 (관리자)<br>user@demo.lab / demo1234 (일반)</div>' : ''}
     </div>`);
   bindDemoReset();
@@ -86,10 +87,13 @@ function renderLogin(mode = 'login', msg = '') {
     const btn = e.target.querySelector('button'); btn.disabled = true;
     try {
       if (mode === 'signup') {
+        const pwErr = passwordRuleError(d.password);
+        if (pwErr) throw new Error(pwErr);
         const r = await store.api.signUp(d.email.trim(), d.password, d.name.trim());
         if (r.needsConfirm) return renderLogin('login', '가입 신청 완료. 메일함의 인증 링크를 누른 뒤 로그인하세요.');
       } else {
         await store.api.signIn(d.email.trim(), d.password);
+        loginPw = d.password;   // 임시 비밀번호로 들어온 경우 변경 화면에서 다시 묻지 않도록 (메모리에만, 쓰면 지움)
       }
       await start();
     } catch (err) {
@@ -111,6 +115,61 @@ function renderPending() {
   $('#lo').onclick = async () => { await store.api.signOut(); start(); };
 }
 
+// ---------- 비밀번호 ----------
+let loginPw = '';
+const passwordRuleError = (pw) =>
+  pw.length < 8 ? '비밀번호는 8자 이상이어야 합니다.' : !/[A-Za-z]/.test(pw) || !/[0-9]/.test(pw) ? '비밀번호에는 영문과 숫자가 모두 들어가야 합니다.' : '';
+
+const newPasswordFields = `
+  <label>새 비밀번호<input name="new_pw" type="password" required minlength="8" autocomplete="new-password" placeholder="8자 이상, 영문+숫자"></label>
+  <label>새 비밀번호 확인<input name="new_pw2" type="password" required autocomplete="new-password"></label>`;
+
+async function submitNewPassword(current, d) {
+  if (d.new_pw !== d.new_pw2) throw new Error('새 비밀번호 두 칸이 서로 다릅니다.');
+  const err = passwordRuleError(d.new_pw);
+  if (err) throw new Error(err);
+  await store.api.rpc('change_my_password', { p_current: current, p_new: d.new_pw });
+}
+
+function renderForceChange() {
+  const known = loginPw; loginPw = '';
+  app.innerHTML = authLayout(`<div class="auth">
+    ${logo('auth-logo')}
+    <div class="pending-icon">${icon('lock', 28)}</div>
+    <h2>새 비밀번호 정하기</h2>
+    <p class="muted"><b>${esc(store.me.name)}</b>님, 관리자가 발급한 <b>임시 비밀번호</b>로 로그인했습니다.<br>본인만 아는 새 비밀번호로 바꾼 뒤 사용할 수 있습니다.</p>
+    <form id="pw-form" class="form">
+      ${known ? `<input type="hidden" name="cur" value="">` : '<label>임시 비밀번호<input name="cur" type="password" required autocomplete="current-password"></label>'}
+      ${newPasswordFields}
+      <p class="form-error" hidden></p>
+      <button class="btn primary block lg">비밀번호 변경</button>
+    </form>
+    <p class="switch"><a href="javascript:void 0" id="lo">로그아웃</a></p>
+  </div>`);
+  bindDemoReset();
+  $('#lo').onclick = async () => { await store.api.signOut(); start(); };
+  $('#pw-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const d = Object.fromEntries(new FormData(e.target).entries());
+    const btn = e.target.querySelector('button'); btn.disabled = true;
+    try {
+      await submitNewPassword(known || d.cur, d);
+      toast('비밀번호를 바꿨습니다. 다음부터 새 비밀번호로 로그인하세요.');
+      await start();
+    } catch (err) {
+      const p = $('.form-error'); p.textContent = err.message; p.hidden = false; btn.disabled = false;
+    }
+  });
+}
+
+async function openChangePassword() {
+  const ok = await modal({ title: '비밀번호 변경', submitLabel: '변경',
+    body: `<label>현재 비밀번호<input name="cur" type="password" required autocomplete="current-password"></label>${newPasswordFields}
+      <p class="hint">다른 기기의 로그인은 그대로 유지됩니다.</p>`,
+    onSubmit: (f, d) => submitNewPassword(d.cur, d) });
+  if (ok) toast('비밀번호를 바꿨습니다.');
+}
+
 // ---------- 메인 화면 ----------
 function renderShell() {
   const nav = Object.entries(ROUTES).filter(([, r]) => !r.admin || store.me.role === 'admin')
@@ -127,7 +186,7 @@ function renderShell() {
         </div>
         <nav id="nav">${nav}</nav>
         <div class="side-foot">
-          <button class="me" id="me-btn" title="이름 변경">
+          <button class="me" id="me-btn" title="내 정보 (이름·비밀번호 변경)">
             <span class="avatar">${initial}</span>
             <span class="me-text"><b>${esc(store.me.name)}</b><small>${store.me.role === 'admin' ? '관리자' : '연구원'} · ${esc(store.me.email || '')}</small></span>
           </button>
@@ -156,8 +215,10 @@ function renderShell() {
   $('#nav').addEventListener('click', () => setOpen(false));
   $('#logout').onclick = async () => { await store.api.signOut(); location.hash = ''; start(); };
   $('#me-btn').onclick = async () => {
-    const ok = await modal({ title: '내 이름 변경', submitLabel: '저장',
-      body: `<label>이름 (기록에 표시)<input name="name" required value="${esc(store.me.name)}"></label>`,
+    const ok = await modal({ title: '내 정보', submitLabel: '이름 저장',
+      body: `<label>이름 (기록에 표시)<input name="name" required value="${esc(store.me.name)}"></label>
+        <div class="me-pw"><span class="muted small">${esc(store.me.email || '')}</span><button type="button" class="btn sm" id="me-pw">${icon('lock', 14)} 비밀번호 변경</button></div>`,
+      onOpen: (dlg) => { $('#me-pw', dlg).onclick = () => { dlg.close(); openChangePassword(); }; },
       onSubmit: (f, d) => store.api.rpc('update_my_name', { p_name: d.name }) });
     if (ok !== undefined) { await refreshBootstrap(); renderShell(); refreshAlertBadge(); route(); }
   };
@@ -193,6 +254,8 @@ async function start() {
   const b = await refreshBootstrap();
   if (!b.me) { await store.api.signOut(); return renderLogin('login', '계정 정보를 찾을 수 없습니다.'); }
   if (!b.me.active) return renderPending();
+  if (b.me.must_change_password) return renderForceChange();
+  loginPw = '';
   renderShell();
   refreshAlertBadge();
   refreshPurposes();

@@ -18,6 +18,8 @@ create table if not exists public.profiles (
   active      boolean not null default false,          -- 관리자 승인 여부
   created_at  timestamptz not null default now()
 );
+-- 관리자가 임시 비밀번호를 발급하면 true → 본인이 새 비밀번호를 정하기 전까지 다른 기능 잠금
+alter table public.profiles add column if not exists must_change_password boolean not null default false;
 
 create table if not exists public.locations (
   id          bigint generated always as identity primary key,
@@ -285,6 +287,7 @@ begin
   select * into p from public.profiles where id = auth.uid();
   if p.id is null then raise exception '로그인이 필요합니다.'; end if;
   if not p.active then raise exception '관리자 승인 대기 중인 계정입니다.'; end if;
+  if p.must_change_password then raise exception '임시 비밀번호로 로그인했습니다. 먼저 새 비밀번호를 정하세요.'; end if;
   return p;
 end $$;
 
@@ -456,7 +459,7 @@ declare me public.profiles;
 begin
   select * into me from public.profiles where id = auth.uid();
   if me.id is null then return jsonb_build_object('me', null); end if;
-  if not me.active then return jsonb_build_object('me', to_jsonb(me)); end if;
+  if not me.active or me.must_change_password then return jsonb_build_object('me', to_jsonb(me)); end if;
   return jsonb_build_object(
     'me', to_jsonb(me),
     'locations', coalesce((select jsonb_agg(jsonb_build_object(
@@ -1245,6 +1248,97 @@ begin
   end if;
 end $$;
 
+-- ---------- 비밀번호 -------------------------------------------------
+-- 비밀번호는 Supabase 인증(auth.users)에 bcrypt 해시로만 저장. 원래 값은 어디에도 남지 않음.
+-- (체험 모드의 가짜 auth.users 에는 demo_password 열이 있어 그쪽을 사용)
+create or replace function public._is_demo_auth() returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from information_schema.columns
+                 where table_schema = 'auth' and table_name = 'users' and column_name = 'demo_password');
+$$;
+
+create or replace function public._password_store(p_uid uuid, p_pw text) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if public._is_demo_auth() then
+    execute 'update auth.users set demo_password = $1 where id = $2' using p_pw, p_uid;
+  else
+    execute 'update auth.users set encrypted_password = extensions.crypt($1, extensions.gen_salt(''bf'', 10)), updated_at = now() where id = $2'
+      using p_pw, p_uid;
+  end if;
+end $$;
+
+create or replace function public._password_ok(p_uid uuid, p_pw text) returns boolean
+language plpgsql stable security definer set search_path = public as $$
+declare ok boolean;
+begin
+  if public._is_demo_auth() then
+    execute 'select demo_password = $1 from auth.users where id = $2' into ok using p_pw, p_uid;
+  else
+    execute 'select encrypted_password is not null and encrypted_password = extensions.crypt($1, encrypted_password) from auth.users where id = $2'
+      into ok using p_pw, p_uid;
+  end if;
+  return coalesce(ok, false);
+end $$;
+
+-- 그 사용자의 모든 기기 로그인 해제 (다음 토큰 갱신부터 로그인 화면으로)
+create or replace function public._end_sessions(p_uid uuid) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if public._is_demo_auth() then return; end if;
+  execute 'delete from auth.sessions where user_id = $1' using p_uid;
+exception when insufficient_privilege or undefined_table then
+  raise notice '로그인 해제 생략: %', sqlerrm;   -- 잠금(must_change_password)은 그대로 걸려 있음
+end $$;
+
+create or replace function public._check_new_password(p_pw text) returns void
+language plpgsql immutable as $$
+begin
+  if length(coalesce(p_pw,'')) < 8 then raise exception '새 비밀번호는 8자 이상이어야 합니다.'; end if;
+  if octet_length(p_pw) > 72 then raise exception '새 비밀번호가 너무 깁니다.'; end if;
+  if p_pw !~ '[A-Za-z]' or p_pw !~ '[0-9]' then raise exception '새 비밀번호에는 영문과 숫자가 모두 들어가야 합니다.'; end if;
+end $$;
+
+-- 관리자: 임시 비밀번호 발급. 결과(임시 비밀번호)는 이 응답에서 한 번만 보임
+create or replace function public.reset_user_password(p_id uuid) returns text
+language plpgsql security definer set search_path = public as $$
+declare u public.profiles; b bytea := uuid_send(gen_random_uuid()); v_pw text := ''; i int;
+  alphabet constant text := 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';   -- 헷갈리는 I O 0 1 제외 (32자)
+begin
+  perform public._require_admin();
+  if p_id = auth.uid() then raise exception '본인 비밀번호는 왼쪽 아래 내 이름 > [비밀번호 변경]에서 바꾸세요.'; end if;
+  select * into u from public.profiles where id = p_id for update;
+  if u.id is null then raise exception '사용자를 찾을 수 없습니다.'; end if;
+  foreach i in array array[0,1,2,3,4,5,9,10,11,12] loop        -- UUID 의 무작위 바이트만 사용
+    v_pw := v_pw || substr(alphabet, get_byte(b, i) % 32 + 1, 1);
+  end loop;
+  v_pw := substr(v_pw, 1, 5) || '-' || substr(v_pw, 6, 5);
+  perform public._password_store(p_id, v_pw);
+  update public.profiles set must_change_password = true where id = p_id;
+  perform public._end_sessions(p_id);
+  perform public._audit('사용자', p_id::text, coalesce(u.name,'') || ' (' || coalesce(u.email,'') || ')', '임시 비밀번호 발급',
+    '기존 로그인 해제 · 다음 로그인 때 새 비밀번호로 변경해야 사용 가능');
+  return v_pw;
+end $$;
+
+-- 본인: 비밀번호 변경 (현재/임시 비밀번호 확인 후)
+create or replace function public.change_my_password(p_current text, p_new text) returns void
+language plpgsql security definer set search_path = public as $$
+declare me public.profiles;
+begin
+  select * into me from public.profiles where id = auth.uid() for update;
+  if me.id is null then raise exception '로그인이 필요합니다.'; end if;
+  if not public._password_ok(me.id, coalesce(p_current,'')) then
+    raise exception '%', case when me.must_change_password then '임시 비밀번호가 올바르지 않습니다.' else '현재 비밀번호가 올바르지 않습니다.' end;
+  end if;
+  perform public._check_new_password(p_new);
+  if p_new = p_current then raise exception '새 비밀번호는 지금 비밀번호와 달라야 합니다.'; end if;
+  perform public._password_store(me.id, p_new);
+  update public.profiles set must_change_password = false where id = me.id;
+  perform public._audit('사용자', me.id::text, coalesce(me.name,''), '비밀번호 변경',
+    case when me.must_change_password then '임시 비밀번호 → 본인 비밀번호' else '' end);
+end $$;
+
 create or replace function public.set_setting(p_key text, p_value jsonb) returns void
 language plpgsql security definer set search_path = public as $$
 declare v_old jsonb;
@@ -1573,5 +1667,10 @@ revoke execute on function public._tx_immutable() from authenticated;
 revoke execute on function public._order_event(bigint,text,text) from authenticated;
 revoke execute on function public._audit(text,text,text,text,text) from authenticated;
 revoke execute on function public._categories_json() from authenticated;
+revoke execute on function public._is_demo_auth() from authenticated;
+revoke execute on function public._password_store(uuid,text) from authenticated;
+revoke execute on function public._password_ok(uuid,text) from authenticated;
+revoke execute on function public._end_sessions(uuid) from authenticated;
+revoke execute on function public._check_new_password(text) from authenticated;
 -- 자동 유지 함수만 비로그인(anon) 호출 허용
 grant execute on function public.keepalive() to anon, authenticated;

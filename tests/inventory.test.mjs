@@ -485,3 +485,54 @@ test('자동 유지: 로그인 없이 keepalive 만 호출 가능, 데이터는 
     await rejects(t.db.query(`select public.bootstrap()`), /permission denied/);
   } finally { await t.db.exec('reset role'); }
 });
+
+test('비밀번호: 관리자 임시 발급 → 변경 전까지 잠금 → 본인 변경 후 해제', async () => {
+  const t = await setupDb();
+  const pwOf = async (who) => (await t.db.query(`select demo_password from auth.users where id = $1`, [t.users[who]])).rows[0].demo_password;
+
+  // 일반 사용자는 발급 불가, 관리자는 본인 발급 불가
+  t.as('member');
+  await rejects(t.rpc('reset_user_password', { p_id: t.users.admin }), /관리자만/);
+  t.as('admin');
+  await rejects(t.rpc('reset_user_password', { p_id: t.users.admin }), /본인 비밀번호/);
+
+  const temp = await t.rpc('reset_user_password', { p_id: t.users.member });
+  assert.match(temp, /^[A-HJ-NP-Z2-9]{5}-[A-HJ-NP-Z2-9]{5}$/);
+  assert.equal(await pwOf('member'), temp);
+  assert.notEqual(await t.rpc('reset_user_password', { p_id: t.users.member }), temp, '매번 다른 값');
+  const temp2 = await pwOf('member');
+  const users = await t.rpc('list_users');
+  assert.equal(users.find((u) => u.id === t.users.member).must_change_password, true);
+
+  // 잠금: 다른 기능 불가, bootstrap 은 내 정보만
+  t.as('member');
+  await rejects(t.rpc('list_stock'), /임시 비밀번호/);
+  const b = await t.rpc('bootstrap');
+  assert.equal(b.me.must_change_password, true);
+  assert.equal(b.locations, undefined);
+
+  // 변경: 임시 비밀번호 확인, 규칙 확인
+  await rejects(t.rpc('change_my_password', { p_current: 'WRONG-PASS', p_new: 'abcd1234' }), /임시 비밀번호가 올바르지/);
+  await rejects(t.rpc('change_my_password', { p_current: temp2, p_new: 'abc123' }), /8자 이상/);
+  await rejects(t.rpc('change_my_password', { p_current: temp2, p_new: 'abcdefgh' }), /영문과 숫자/);
+  await t.rpc('change_my_password', { p_current: temp2, p_new: 'newpass99' });
+  assert.equal(await pwOf('member'), 'newpass99');
+  assert.ok(Array.isArray(await t.rpc('list_stock')), '잠금 해제');
+
+  // 평소 변경은 현재 비밀번호가 맞아야 함
+  await rejects(t.rpc('change_my_password', { p_current: 'nope', p_new: 'other1234' }), /현재 비밀번호가 올바르지/);
+  await rejects(t.rpc('change_my_password', { p_current: 'newpass99', p_new: 'newpass99' }), /달라야/);
+
+  // 이력: 발급·변경이 남고 비밀번호 값은 남지 않음
+  const audit = await t.rpc('list_audit', { p_entity: '사용자' });
+  assert.ok(audit.some((a) => a.action === '임시 비밀번호 발급'));
+  assert.ok(audit.some((a) => a.action === '비밀번호 변경'));
+  assert.ok(!JSON.stringify(audit).includes(temp) && !JSON.stringify(audit).includes('newpass99'));
+
+  // 내부 함수는 직접 호출 불가
+  await t.db.exec('set role authenticated');
+  try {
+    await rejects(t.db.query(`select public._password_store($1::uuid, 'x')`, [t.users.admin]), /permission denied/);
+    await rejects(t.db.query(`select public._password_ok($1::uuid, 'x')`, [t.users.admin]), /permission denied/);
+  } finally { await t.db.exec('reset role'); }
+});

@@ -14,7 +14,7 @@ function koreanAuthError(msg) {
   if (/Invalid login credentials/i.test(m)) return '이메일 또는 비밀번호가 올바르지 않습니다.';
   if (/Email not confirmed/i.test(m)) return '이메일 인증이 완료되지 않았습니다. 메일함을 확인하세요.';
   if (/already registered/i.test(m)) return '이미 가입된 이메일입니다.';
-  if (/Password should be at least/i.test(m)) return '비밀번호는 6자 이상이어야 합니다.';
+  if (/Password should be at least/i.test(m)) return '비밀번호가 너무 짧습니다. 8자 이상, 영문과 숫자를 섞어 주세요.';
   return m;
 }
 
@@ -139,7 +139,6 @@ async function createDemoBackend() {
       uid = r.rows[0].id; localStorage.setItem(KEY, uid);
     },
     async signUp(email, password, name) {
-      if (password.length < 6) throw new Error('비밀번호는 6자 이상이어야 합니다.');
       try {
         const r = await db.query(`insert into auth.users(email, raw_user_meta_data, demo_password) values ($1, $2::jsonb, $3) returning id`,
           [email, JSON.stringify({ name }), password]);

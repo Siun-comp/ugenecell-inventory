@@ -486,3 +486,8 @@ label[hidden] { display: none; }
 .bb-table .unit-in { width: 70px; min-width: 60px; flex: none; }
 .table tr.muted-row td { color: var(--muted); background: var(--bg); }
 .found-note { color: var(--green); font-weight: 600; }
+
+/* 비밀번호 */
+.me-pw { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.temp-pw { display: flex; align-items: center; gap: 10px; margin: 12px 0; padding: 14px 16px; background: var(--brand-softer); border: 1px dashed var(--brand); border-radius: 10px; }
+.temp-pw code { font-size: 24px; font-weight: 700; letter-spacing: .12em; font-family: Consolas, 'Courier New', monospace; flex: 1; user-select: all; }

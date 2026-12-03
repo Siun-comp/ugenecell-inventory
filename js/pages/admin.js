@@ -24,18 +24,37 @@ async function users(el) {
   const pending = list.filter((u) => !u.active).length;
   el.innerHTML = `
     <h3>사용자 ${pending ? `<span class="badge orange">승인 대기 ${pending}</span>` : ''}</h3>
-    <p class="hint">새 사용자는 로그인 화면에서 직접 가입한 뒤, 여기서 <b>승인</b>해야 사용할 수 있습니다. 퇴사자 등은 '사용' 체크를 해제하세요 (기록은 보존됩니다).</p>
+    <p class="hint">새 사용자는 로그인 화면에서 직접 가입한 뒤, 여기서 <b>승인</b>해야 사용할 수 있습니다. 퇴사자 등은 '사용' 체크를 해제하세요 (기록은 보존됩니다).<br>
+      비밀번호를 잊은 사용자는 <b>임시 비밀번호</b>를 발급해 직접 전달하세요. 그 사람은 다음 로그인 때 새 비밀번호를 정해야 사용할 수 있습니다.</p>
     <div class="table-wrap"><table class="table">
       <thead><tr><th>이름</th><th>이메일</th><th>권한</th><th>사용</th><th>가입일</th><th></th></tr></thead>
       <tbody>${list.map((u) => `<tr data-id="${u.id}">
         <td><input class="sm-input" name="name" value="${esc(u.name)}"></td>
-        <td class="small">${esc(u.email)}</td>
+        <td class="small">${esc(u.email)}${u.must_change_password ? '<br><span class="badge orange">임시 비밀번호 사용 중</span>' : ''}</td>
         <td><select name="role"><option value="member" ${u.role === 'member' ? 'selected' : ''}>일반</option><option value="admin" ${u.role === 'admin' ? 'selected' : ''}>관리자</option></select></td>
         <td><label class="check"><input type="checkbox" name="active" ${u.active ? 'checked' : ''}> ${u.active ? '' : '<span class="badge orange">승인 대기</span>'}</label></td>
         <td class="small">${fmtDateTime(u.created_at)}</td>
-        <td><button class="btn sm primary" data-save>저장</button></td></tr>`).join('')}</tbody>
+        <td><div class="actions"><button class="btn sm primary" data-save>저장</button>${u.id === store.me.id ? '' : '<button class="btn sm" data-reset>임시 비밀번호</button>'}</div></td></tr>`).join('')}</tbody>
     </table></div>`;
   el.querySelector('tbody').addEventListener('click', async (e) => {
+    if (e.target.closest('[data-reset]')) {
+      const u = list.find((x) => x.id === e.target.closest('tr').dataset.id);
+      if (!await confirmBox('임시 비밀번호 발급', `<b>${esc(u.name)}</b> (${esc(u.email)})의 비밀번호를 임시 비밀번호로 바꿉니다.<br>
+          · 지금 쓰던 비밀번호는 더 이상 쓸 수 없고, <b>모든 기기에서 로그인이 풀립니다</b>.<br>
+          · 그 사람은 임시 비밀번호로 로그인한 뒤 바로 새 비밀번호를 정해야 합니다.`, { label: '발급' })) return;
+      try {
+        const pw = await store.api.rpc('reset_user_password', { p_id: u.id });
+        await modal({ title: '임시 비밀번호', cancelLabel: '닫기',
+          body: `<p><b>${esc(u.name)}</b>님에게 아래 임시 비밀번호를 직접 전달하세요.</p>
+            <div class="temp-pw"><code id="temp-pw">${esc(pw)}</code><button type="button" class="btn sm" id="copy-pw">복사</button></div>
+            <p class="hint">이 창을 닫으면 다시 볼 수 없습니다(저장되지 않음). 잃어버리면 새로 발급하세요.<br>메일·메신저로 보냈다면 상대가 변경한 뒤 메시지를 지우도록 안내하세요.</p>`,
+          onOpen: (dlg) => { $('#copy-pw', dlg).onclick = async () => {
+            try { await navigator.clipboard.writeText(pw); toast('복사했습니다.'); } catch { toast('복사하지 못했습니다. 직접 선택해 복사하세요.', 'error'); }
+          }; } });
+        users(el);
+      } catch (err) { toast(err.message, 'error'); }
+      return;
+    }
     if (!e.target.closest('[data-save]')) return;
     const tr = e.target.closest('tr');
     try {
