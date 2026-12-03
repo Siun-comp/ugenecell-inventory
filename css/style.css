@@ -364,3 +364,5 @@ label.radio:has(input:checked) { border-color: var(--brand); background: var(--b
   .toolbar select { flex: 1; }
   .tabs.inline { width: 100%; } .tabs.inline button { flex: 1; padding: 0 6px; }
 }
+.order-btns { display: inline-flex; gap: 2px; }
+.btn.icon { width: 28px; padding: 0; font-size: 14px; }

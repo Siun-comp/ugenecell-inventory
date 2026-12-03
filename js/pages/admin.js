@@ -53,12 +53,18 @@ async function users(el) {
 async function locations(el) {
   await refreshBootstrap();
   const tree = locationTree(true);
+  // 같은 상위 위치 아래의 형제들 (화면에 보이는 순서)
+  const siblings = (l) => tree.filter((x) => (x.parent_id ?? null) === (l.parent_id ?? null));
   el.innerHTML = `
     <div class="row-between"><h3>보관위치</h3><button class="btn primary" data-add="">+ 최상위 위치 추가</button></div>
-    <p class="hint">예: 냉동고 -20℃ > 2칸 > 박스 A 처럼 계층으로 만들 수 있습니다. 재고가 남은 위치는 삭제할 수 없고, 기록이 있는 위치는 숨김 처리됩니다.</p>
+    <p class="hint">예: 냉동고 -20℃ > 2칸 > 박스 A 처럼 계층으로 만들 수 있습니다. ↑ ↓ 로 같은 단계 안의 순서를 바꿀 수 있습니다(재고 화면에도 이 순서로 표시). 재고가 남은 위치는 삭제할 수 없고, 기록이 있는 위치는 숨김 처리됩니다.</p>
     <ul class="loc-admin">${tree.map((l) => `
       <li style="padding-left:${l.depth * 22}px" class="${l.active ? '' : 'inactive'}">
         <span class="grow">${l.depth ? '└ ' : ''}<b>${esc(l.name)}</b> ${l.note ? `<span class="muted small">${esc(l.note)}</span>` : ''} ${l.active ? '' : '<span class="badge gray">숨김</span>'}</span>
+        <span class="order-btns">
+          <button class="btn sm icon" data-up="${l.id}" title="위로" aria-label="위로" ${siblings(l)[0].id === l.id ? 'disabled' : ''}>↑</button>
+          <button class="btn sm icon" data-down="${l.id}" title="아래로" aria-label="아래로" ${siblings(l).at(-1).id === l.id ? 'disabled' : ''}>↓</button>
+        </span>
         <button class="btn sm" data-add="${l.id}">+ 하위</button>
         <button class="btn sm" data-edit="${l.id}">수정</button>
         ${l.active ? `<button class="btn sm danger-outline" data-del="${l.id}">삭제</button>` : `<button class="btn sm" data-restore="${l.id}">복원</button>`}
@@ -79,7 +85,26 @@ async function locations(el) {
     const byId = (id) => store.locations.find((x) => x.id === Number(id));
     let done;
     try {
-      if (b.dataset.add !== undefined) done = await save('위치 추가', { parent_id: b.dataset.add ? Number(b.dataset.add) : null });
+      if (b.dataset.up || b.dataset.down) {
+        const l = byId(b.dataset.up || b.dataset.down);
+        const sib = siblings(l);
+        const i = sib.findIndex((x) => x.id === l.id), j = b.dataset.up ? i - 1 : i + 1;
+        if (j < 0 || j >= sib.length) return;
+        [sib[i], sib[j]] = [sib[j], sib[i]];
+        el.querySelectorAll('.order-btns button').forEach((x) => { x.disabled = true; });
+        // 형제 전체를 10 간격으로 다시 번호 매김 (바뀐 것만 저장)
+        for (const [k, x] of sib.entries()) {
+          const order = (k + 1) * 10;
+          if (x.sort_order !== order) {
+            await store.api.rpc('save_location', { p: { id: x.id, name: x.name, parent_id: x.parent_id, note: x.note, active: x.active, sort_order: order } });
+          }
+        }
+        done = true;
+      } else if (b.dataset.add !== undefined) {
+        const parent = b.dataset.add ? Number(b.dataset.add) : null;
+        const sib = tree.filter((x) => (x.parent_id ?? null) === parent);
+        done = await save('위치 추가', { parent_id: parent, sort_order: sib.length ? Math.max(...sib.map((x) => x.sort_order)) + 10 : 10 });
+      }
       else if (b.dataset.edit) done = await save('위치 수정', byId(b.dataset.edit));
       else if (b.dataset.restore) done = await store.api.rpc('save_location', { p: { ...byId(b.dataset.restore), active: true } });
       else if (b.dataset.del) {

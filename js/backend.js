@@ -5,7 +5,9 @@ import { CONFIG } from './config.js';
 const SUPABASE_JS = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.0/+esm';
 const PGLITE_JS = 'https://cdn.jsdelivr.net/npm/@electric-sql/pglite@0.5.16/dist/index.js';
 
-export const isDemo = !CONFIG.SUPABASE_URL || !CONFIG.SUPABASE_ANON_KEY;
+// 개발용: localhost 에서 주소에 ?demo 를 붙이면 Supabase 대신 체험 모드
+const forceDemo = ['localhost', '127.0.0.1'].includes(location.hostname) && new URLSearchParams(location.search).has('demo');
+export const isDemo = forceDemo || !CONFIG.SUPABASE_URL || !CONFIG.SUPABASE_ANON_KEY;
 
 function koreanAuthError(msg) {
   const m = String(msg || '');
