@@ -40,7 +40,8 @@ export async function openOrderRequest(preset = {}) {
         <label>제품명 *<input name="item_name"></label>
         <div class="grid2">
           <label>회사 *<input name="company"></label>
-          <label>Cat# *<input name="cat_no"></label>
+          <label><span>Cat# * <small class="muted">(시료: 내부코드)</small></span><input name="cat_no">
+            <span class="check-inline"><input type="checkbox" name="nocat" id="ord-nocat"> <label for="ord-nocat">Cat# 없음 (자동 코드)</label></span></label>
         </div>
         <label>규격/용량<input name="spec" placeholder="예: 500 µL, 100 rxn"></label>
       </div>
@@ -72,6 +73,7 @@ export async function openOrderRequest(preset = {}) {
         onCreate: (text) => { f.kind.value = 'new'; dlg.querySelector('input[name=kind][value=new]').checked = true; setKind(); f.item_name.value = text; f.company.focus(); } });
       if (product) pk.set(product);
       $$('input[name=kind]', dlg).forEach((r) => r.addEventListener('change', setKind));
+      f.nocat.addEventListener('change', () => { f.cat_no.disabled = f.nocat.checked; if (f.nocat.checked) f.cat_no.value = ''; });
       setKind(); showInfo();
     },
     onSubmit: async (f, d) => {
@@ -79,7 +81,12 @@ export async function openOrderRequest(preset = {}) {
       if (d.kind === 'existing') {
         if (!product) throw new Error('목록에서 제품을 선택하세요. 목록에 없으면 "새 품목"을 고르세요.');
         p.product_id = product.id;
-      } else Object.assign(p, { item_name: d.item_name, company: d.company, cat_no: d.cat_no, unit: d.unit, spec: d.spec, category: d.category });
+      } else {
+        let cat = (d.cat_no || '').trim();
+        if (!cat && !d.nocat) throw new Error('Cat#를 입력하거나 "Cat# 없음"을 체크하세요.');
+        if (!cat) cat = 'NC-' + Date.now().toString(36).toUpperCase();   // 입고 화면과 같은 자동 코드
+        Object.assign(p, { item_name: d.item_name, company: d.company, cat_no: cat, unit: d.unit, spec: d.spec, category: d.category });
+      }
       return api().rpc('create_order', { p });
     },
   });
