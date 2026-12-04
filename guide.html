@@ -27,6 +27,10 @@
   nav.toc b { display: block; margin: 0 6px 6px; font-size: 13px; color: var(--muted); }
   nav.toc a { display: block; padding: 5px 8px; border-radius: 8px; color: var(--ink); text-decoration: none; }
   nav.toc a:hover { background: var(--brand-soft); color: var(--brand); }
+  table.quick td:last-child { white-space: nowrap; width: 1%; }
+  a.go { display: flex; align-items: center; gap: 7px; padding: 3px 8px 3px 4px; margin: 1px 0; border-radius: 8px; color: var(--ink); text-decoration: none; font-size: 13.5px; }
+  a.go:hover { background: var(--brand-soft); color: var(--brand); }
+  a.go .n { min-width: 22px; text-align: center; background: var(--brand-soft); color: var(--brand); border-radius: 6px; font-size: 12px; font-weight: 700; padding: 1px 5px; }
   nav.toc .sub { padding-left: 20px; font-size: 13px; color: var(--muted); }
   main section { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 26px 30px; margin-bottom: 20px; scroll-margin-top: 16px; }
   h2 { margin: 0 0 14px; font-size: 21px; letter-spacing: -0.02em; display: flex; align-items: center; gap: 10px; }
@@ -112,15 +116,15 @@
 <section id="quick">
   <h2>이럴 땐 이렇게 <small style="font-weight:400;color:var(--muted);font-size:14px">— 전체를 읽지 않아도 됩니다</small></h2>
   <table class="quick">
-    <tr><th>상황</th><th>할 일</th><th>설명</th></tr>
-    <tr><td>택배가 도착했다</td><td>주문한 것이면 <span class="menu">주문</span> → 주문 중 → <span class="btn">입고</span><br>아니면 <span class="menu">입고</span></td><td><a href="#orders">8. 주문</a> · <a href="#receive">4. 입고</a></td></tr>
-    <tr><td>실험용 시약을 꺼낸다</td><td><span class="btn">스캔 출고</span> (바코드) 또는 <span class="btn">FEFO 출고</span></td><td><a href="#issue">5. 출고</a></td></tr>
-    <tr><td>시약을 여러 튜브로 나눈다</td><td><span class="menu">재고 현황</span> → 작업 메뉴 → <b>소분</b></td><td><a href="#issue">5. 소분</a></td></tr>
-    <tr><td>구매할 물품이 있다</td><td><span class="menu">주문</span> → <span class="btn p">주문 요청</span></td><td><a href="#orders">8. 주문</a></td></tr>
-    <tr><td>냉동고 수량이 맞지 않는다</td><td><span class="menu">실사</span> (한 개만이면 작업 메뉴 → 실사 조정)</td><td><a href="#count">9. 실사</a></td></tr>
-    <tr><td>만료 시약을 발견했다</td><td><span class="menu">경고함</span> 또는 재고 현황 → 작업 메뉴 → <b>폐기</b></td><td><a href="#alerts">7. 경고함</a> · <a href="#issue">5. 폐기</a></td></tr>
-    <tr><td>어디에 있는지 찾고 싶다</td><td><span class="menu">재고 현황</span>에서 검색 (초성 가능)</td><td><a href="#stock">6. 재고 현황</a></td></tr>
-    <tr><td>비밀번호를 잊었다</td><td>관리자에게 <b>임시 비밀번호</b> 요청</td><td><a href="#start">1. 시작하기</a></td></tr>
+    <tr><th>상황</th><th>할 일</th><th>바로 가기</th></tr>
+    <tr><td>택배가 도착했다</td><td>주문한 것이면 <span class="menu">주문</span> → 주문 중 → <span class="btn">입고</span><br>아니면 <span class="menu">입고</span></td><td><a class="go" href="#orders"><span class="n">8</span>주문</a><a class="go" href="#receive"><span class="n">4</span>입고</a></td></tr>
+    <tr><td>실험용 시약을 꺼낸다</td><td><span class="btn">스캔 출고</span> (바코드) 또는 <span class="btn">FEFO 출고</span></td><td><a class="go" href="#issue"><span class="n">5</span>출고</a></td></tr>
+    <tr><td>시약을 여러 튜브로 나눈다</td><td><span class="menu">재고 현황</span> → 작업 메뉴 → <b>소분</b></td><td><a class="go" href="#issue"><span class="n">5</span>소분</a></td></tr>
+    <tr><td>구매할 물품이 있다</td><td><span class="menu">주문</span> → <span class="btn p">주문 요청</span></td><td><a class="go" href="#orders"><span class="n">8</span>주문</a></td></tr>
+    <tr><td>냉동고 수량이 맞지 않는다</td><td><span class="menu">실사</span> (한 개만이면 작업 메뉴 → 실사 조정)</td><td><a class="go" href="#count"><span class="n">9</span>실사</a></td></tr>
+    <tr><td>만료 시약을 발견했다</td><td><span class="menu">경고함</span> 또는 재고 현황 → 작업 메뉴 → <b>폐기</b></td><td><a class="go" href="#alerts"><span class="n">7</span>경고함</a><a class="go" href="#issue"><span class="n">5</span>폐기</a></td></tr>
+    <tr><td>어디에 있는지 찾고 싶다</td><td><span class="menu">재고 현황</span>에서 검색 (초성 가능)</td><td><a class="go" href="#stock"><span class="n">6</span>재고 현황</a></td></tr>
+    <tr><td>비밀번호를 잊었다</td><td>관리자에게 <b>임시 비밀번호</b> 요청</td><td><a class="go" href="#start"><span class="n">1</span>시작하기</a></td></tr>
   </table>
 </section>
 
