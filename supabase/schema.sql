@@ -1346,7 +1346,7 @@ begin
       jsonb_build_object('name', n.name, 'role', case n.role when 'admin' then '관리자' else '일반' end, 'active', case when n.active then '사용' else '사용 안 함(승인 대기)' end),
       '{"name":"이름","role":"권한","active":"상태"}') into v_detail
     from public.profiles n where n.id = p_id;
-  if v_detail is not null then perform public._audit('사용자', p_id::text, coalesce(old.name,'') || ' (' || coalesce(old.email,'') || ')', '수정', v_detail); end if;
+  if v_detail is not null then perform public._audit('사용자', p_id::text, coalesce(old.name,'') || ' (' || public._login_id(old.email) || ')', '수정', v_detail); end if;
 end $$;
 
 create or replace function public.update_my_name(p_name text) returns void
@@ -1406,13 +1406,17 @@ exception when insufficient_privilege or undefined_table then
   raise notice '로그인 해제 생략: %', sqlerrm;   -- 잠금(must_change_password)은 그대로 걸려 있음
 end $$;
 
+-- 화면은 4자 이상을 받고, 6자 미만이면 뒤에 고정 문자를 붙여 보낸다(js/login-id.js). 그래서 여기 오는 값은 6자 이상.
 create or replace function public._check_new_password(p_pw text) returns void
 language plpgsql immutable as $$
 begin
-  if length(coalesce(p_pw,'')) < 8 then raise exception '새 비밀번호는 8자 이상이어야 합니다.'; end if;
+  if length(coalesce(p_pw,'')) < 6 then raise exception '새 비밀번호는 4자 이상이어야 합니다.'; end if;
   if octet_length(p_pw) > 72 then raise exception '새 비밀번호가 너무 깁니다.'; end if;
-  if p_pw !~ '[A-Za-z]' or p_pw !~ '[0-9]' then raise exception '새 비밀번호에는 영문과 숫자가 모두 들어가야 합니다.'; end if;
 end $$;
+
+-- 로그인 아이디 표시용: kimsj@ugenecell.invalid → kimsj (예전 이메일 계정은 그대로)
+create or replace function public._login_id(p_email text) returns text
+language sql immutable as $$ select regexp_replace(coalesce(p_email,''), '@ugenecell\.invalid$', '', 'i') $$;
 
 -- 관리자: 임시 비밀번호 발급. 결과(임시 비밀번호)는 이 응답에서 한 번만 보임
 create or replace function public.reset_user_password(p_id uuid) returns text
@@ -1431,7 +1435,7 @@ begin
   perform public._password_store(p_id, v_pw);
   update public.profiles set must_change_password = true where id = p_id;
   perform public._end_sessions(p_id);
-  perform public._audit('사용자', p_id::text, coalesce(u.name,'') || ' (' || coalesce(u.email,'') || ')', '임시 비밀번호 발급',
+  perform public._audit('사용자', p_id::text, coalesce(u.name,'') || ' (' || public._login_id(u.email) || ')', '임시 비밀번호 발급',
     '기존 로그인 해제 · 다음 로그인 때 새 비밀번호로 변경해야 사용 가능');
   return v_pw;
 end $$;

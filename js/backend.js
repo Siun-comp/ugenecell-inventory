@@ -11,10 +11,10 @@ export const isDemo = forceDemo || !CONFIG.SUPABASE_URL || !CONFIG.SUPABASE_ANON
 
 function koreanAuthError(msg) {
   const m = String(msg || '');
-  if (/Invalid login credentials/i.test(m)) return '이메일 또는 비밀번호가 올바르지 않습니다.';
+  if (/Invalid login credentials/i.test(m)) return '아이디 또는 비밀번호가 올바르지 않습니다.';
   if (/Email not confirmed/i.test(m)) return '이메일 인증이 완료되지 않았습니다. 메일함을 확인하세요.';
-  if (/already registered/i.test(m)) return '이미 가입된 이메일입니다.';
-  if (/Password should be at least/i.test(m)) return '비밀번호가 너무 짧습니다. 8자 이상, 영문과 숫자를 섞어 주세요.';
+  if (/already registered/i.test(m)) return '이미 사용 중인 아이디입니다.';
+  if (/Password should be at least/i.test(m)) return '비밀번호가 너무 짧습니다. 4자 이상으로 정하세요.';
   return m;
 }
 
@@ -73,10 +73,10 @@ create or replace function auth.uid() returns uuid language sql stable as
 
 const DEMO_SEED = `
 insert into auth.users(email, raw_user_meta_data, demo_password)
-  values ('admin@demo.lab', '{"name":"관리자"}', 'demo1234'),
-         ('user@demo.lab',  '{"name":"연구원1"}', 'demo1234');
+  values ('admin@ugenecell.invalid', '{"name":"관리자"}', 'demo1234'),
+         ('user@ugenecell.invalid',  '{"name":"연구원1"}', 'demo1234');
 update public.profiles set active = true;
-update public.profiles set role = 'admin' where email = 'admin@demo.lab';
+update public.profiles set role = 'admin' where email = 'admin@ugenecell.invalid';
 insert into public.locations(name, sort_order) values ('냉동고 -20℃', 1), ('냉장고 4℃', 2), ('초저온 -80℃', 3), ('상온 선반', 4), ('시약장', 5);
 insert into public.locations(parent_id, name, sort_order) select id, '1칸', 1 from public.locations where name = '냉동고 -20℃';
 insert into public.locations(parent_id, name, sort_order) select id, '2칸', 2 from public.locations where name = '냉동고 -20℃';
@@ -115,7 +115,7 @@ async function createDemoBackend() {
     await db.exec(DEMO_SEED);
     // 샘플 데이터 (유효기간은 오늘 기준으로 설정해서 경고 예시가 보이게)
     const rows = DEMO_SAMPLE_ROWS.map((r, i) => ({ ...r, expiry_date: i === 0 ? isoDate(20) : i === 1 ? isoDate(-3) : i === 2 ? isoDate(400) : '' }));
-    const admin = await db.query(`select id from auth.users where email = 'admin@demo.lab'`);
+    const admin = await db.query(`select id from auth.users where email = 'admin@ugenecell.invalid'`);
     await db.query(`select set_config('request.jwt.claim.sub', $1, false)`, [admin.rows[0].id]);
     await db.query(`select public.import_rows($1::jsonb)`, [JSON.stringify(rows)]);
   }
@@ -135,7 +135,7 @@ async function createDemoBackend() {
     },
     async signIn(email, password) {
       const r = await db.query(`select id from auth.users where lower(email) = lower($1) and demo_password = $2`, [email, password]);
-      if (!r.rows.length) throw new Error('이메일 또는 비밀번호가 올바르지 않습니다.');
+      if (!r.rows.length) throw new Error('아이디 또는 비밀번호가 올바르지 않습니다.');
       uid = r.rows[0].id; localStorage.setItem(KEY, uid);
     },
     async signUp(email, password, name) {
@@ -143,7 +143,7 @@ async function createDemoBackend() {
         const r = await db.query(`insert into auth.users(email, raw_user_meta_data, demo_password) values ($1, $2::jsonb, $3) returning id`,
           [email, JSON.stringify({ name }), password]);
         uid = r.rows[0].id; localStorage.setItem(KEY, uid);
-      } catch (e) { throw new Error(/unique/i.test(e.message) ? '이미 가입된 이메일입니다.' : e.message); }
+      } catch (e) { throw new Error(/unique/i.test(e.message) ? '이미 사용 중인 아이디입니다.' : e.message); }
       return { needsConfirm: false };
     },
     async signOut() { uid = ''; localStorage.removeItem(KEY); },

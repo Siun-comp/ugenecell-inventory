@@ -1,5 +1,6 @@
 // 관리: 사용자 승인/권한, 보관위치, 설정
 import { store, esc, $, $$, fmtDateTime, modal, toast, confirmBox, locationTree, locationOptions, refreshBootstrap, refreshAlertBadge } from '../ui.js';
+import { displayId } from '../login-id.js';
 
 let tab = 'users';
 
@@ -27,10 +28,10 @@ async function users(el) {
     <p class="hint">새 사용자는 로그인 화면에서 직접 가입한 뒤, 여기서 <b>승인</b>해야 사용할 수 있습니다. 퇴사자 등은 '사용' 체크를 해제하세요 (기록은 보존됩니다).<br>
       비밀번호를 잊은 사용자는 <b>임시 비밀번호</b>를 발급해 직접 전달하세요. 그 사람은 다음 로그인 때 새 비밀번호를 정해야 사용할 수 있습니다.</p>
     <div class="table-wrap"><table class="table">
-      <thead><tr><th>이름</th><th>이메일</th><th>권한</th><th>사용</th><th>가입일</th><th></th></tr></thead>
+      <thead><tr><th>이름</th><th>아이디</th><th>권한</th><th>사용</th><th>가입일</th><th></th></tr></thead>
       <tbody>${list.map((u) => `<tr data-id="${u.id}">
         <td><input class="sm-input" name="name" value="${esc(u.name)}"></td>
-        <td class="small">${esc(u.email)}${u.must_change_password ? '<br><span class="badge orange">임시 비밀번호 사용 중</span>' : ''}</td>
+        <td class="small">${esc(displayId(u.email))}${u.must_change_password ? '<br><span class="badge orange">임시 비밀번호 사용 중</span>' : ''}</td>
         <td><select name="role"><option value="member" ${u.role === 'member' ? 'selected' : ''}>일반</option><option value="admin" ${u.role === 'admin' ? 'selected' : ''}>관리자</option></select></td>
         <td><label class="check"><input type="checkbox" name="active" ${u.active ? 'checked' : ''}> ${u.active ? '' : '<span class="badge orange">승인 대기</span>'}</label></td>
         <td class="small">${fmtDateTime(u.created_at)}</td>
@@ -39,7 +40,7 @@ async function users(el) {
   el.querySelector('tbody').addEventListener('click', async (e) => {
     if (e.target.closest('[data-reset]')) {
       const u = list.find((x) => x.id === e.target.closest('tr').dataset.id);
-      if (!await confirmBox('임시 비밀번호 발급', `<b>${esc(u.name)}</b> (${esc(u.email)})의 비밀번호를 임시 비밀번호로 바꿉니다.<br>
+      if (!await confirmBox('임시 비밀번호 발급', `<b>${esc(u.name)}</b> (${esc(displayId(u.email))})의 비밀번호를 임시 비밀번호로 바꿉니다.<br>
           · 지금 쓰던 비밀번호는 더 이상 쓸 수 없고, <b>모든 기기에서 로그인이 풀립니다</b>.<br>
           · 그 사람은 임시 비밀번호로 로그인한 뒤 바로 새 비밀번호를 정해야 합니다.`, { label: '발급' })) return;
       try {

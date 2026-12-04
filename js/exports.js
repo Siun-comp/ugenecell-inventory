@@ -1,6 +1,7 @@
 // 각 화면의 엑셀 내보내기 정의 (서식은 xlsx.js)
 import { store, categoryNames, fmtDate, fmtDateTime, today, daysUntil, warnDays, locationPath, locationTree, refreshBootstrap, availableOf, isLowStock } from './ui.js';
 import { exportXlsx } from './xlsx.js';
+import { displayId } from './login-id.js';
 
 const num = (v) => (v === null || v === undefined || v === '' ? '' : Math.round(Number(v) * 1000) / 1000);
 const locOrder = () => new Map(locationTree(true).map((l, i) => [l.id, i]));
@@ -177,7 +178,7 @@ function categoryRows() {
   ]);
 }
 function userRows(users) {
-  return users.map((u) => ({ 이름: u.name, 이메일: u.email, 권한: u.role === 'admin' ? '관리자' : '일반', 상태: u.active ? '사용' : '사용 안 함(승인 대기)',
+  return users.map((u) => ({ 이름: u.name, 아이디: displayId(u.email), 권한: u.role === 'admin' ? '관리자' : '일반', 상태: u.active ? '사용' : '사용 안 함(승인 대기)',
     가입일: fmtDateTime(u.created_at), _tone: u.active ? null : 'gray' }));
 }
 

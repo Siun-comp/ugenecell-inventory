@@ -94,7 +94,7 @@ test('제품 / 기록 / 주문 / 경고 / 전체 자료 내보내기', async () 
   assert.equal(rowsOf(bk.getWorksheet('실사 기록'))[0]['차이 건수'], 1);
   assert.ok(rowsOf(bk.getWorksheet('분류')).some((r) => r.대분류 === '시료' && r.세부분류 === '표준물질'));
   const us = rowsOf(bk.getWorksheet('사용자'));
-  assert.ok(us.some((r) => r.이메일 === 'admin@t' && r.권한 === '관리자'));
+  assert.ok(us.some((r) => r.아이디 === 'admin@t' && r.권한 === '관리자'));
   assert.ok(!Object.keys(us[0]).some((k) => /비밀번호/.test(k)));
   assert.ok(rowsOf(bk.getWorksheet('보관위치')).find((r) => r.보관위치 === '상온 선반')['최근 실사']);
   // 일반 사용자가 받으면 사용자 시트 없음

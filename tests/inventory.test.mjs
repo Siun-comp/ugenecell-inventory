@@ -513,8 +513,7 @@ test('비밀번호: 관리자 임시 발급 → 변경 전까지 잠금 → 본�
 
   // 변경: 임시 비밀번호 확인, 규칙 확인
   await rejects(t.rpc('change_my_password', { p_current: 'WRONG-PASS', p_new: 'abcd1234' }), /임시 비밀번호가 올바르지/);
-  await rejects(t.rpc('change_my_password', { p_current: temp2, p_new: 'abc123' }), /8자 이상/);
-  await rejects(t.rpc('change_my_password', { p_current: temp2, p_new: 'abcdefgh' }), /영문과 숫자/);
+  await rejects(t.rpc('change_my_password', { p_current: temp2, p_new: '12345' }), /4자 이상/);   // 화면은 6자 미만에 고정 문자를 붙여 보냄
   await t.rpc('change_my_password', { p_current: temp2, p_new: 'newpass99' });
   assert.equal(await pwOf('member'), 'newpass99');
   assert.ok(Array.isArray(await t.rpc('list_stock')), '잠금 해제');
