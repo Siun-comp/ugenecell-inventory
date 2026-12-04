@@ -215,7 +215,7 @@ async function settings(el) {
   el.innerHTML = `
     <h3>설정</h3>
     <form class="form narrow" id="set-form">
-      <label>유효기간 임박 경고 기준 (일)<input name="warn" type="number" min="1" max="730" value="${store.settings.expiry_warn_days ?? 30}" required></label>
+      <label>유효기간 임박 경고 기준 (일)<input name="warn" type="number" min="1" max="730" value="${esc(store.settings.expiry_warn_days ?? 30)}" required></label>
       <div class="form-actions"><button class="btn primary">저장</button></div>
     </form>
     <h3 style="margin-top:28px">장부 대조</h3>

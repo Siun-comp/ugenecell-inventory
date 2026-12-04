@@ -88,7 +88,7 @@ export async function downloadTemplate() {
   // 4) 작성예시
   const loc0 = locs[0] || '냉동고 -20℃ > 1칸', loc1 = locs[1] || '상온 선반';
   const ex = simpleSheet(wb, '작성예시', COLUMNS.map(([label, key, req]) => [headerText(label, req), key, (WIDTH[key] || 12) + (req ? 4 : 0)]), [
-    { category: '시약', name: 'TaqMan Fast Advanced Master Mix', company: 'Thermo Fisher', cat_no: '4444557', unit: '병', qty: 3, lot_no: 'A1234', expiry_date: new Date(2027, 2, 31), status: '미개봉', location: loc0, spec: '5 mL', min_stock: 2 },
+    { category: '시약', name: 'TaqMan Fast Advanced Master Mix', company: 'Thermo Fisher', cat_no: '4444557', unit: '병', qty: 3, lot_no: 'A1234', expiry_date: new Date(Date.UTC(2027, 2, 31)), status: '미개봉', location: loc0, spec: '5 mL', min_stock: 2 },
     { category: '소모품', name: 'Filter tip 200 µL', company: 'Axygen', cat_no: 'TF-200-R-S', unit: 'rack', qty: 10, status: '미개봉', location: loc1, spec: '96/rack', min_stock: 5 },
     { category: '시료', subcategory: subNames('시료').includes('대조물질') ? '대조물질' : '', name: '양성 대조 DNA', company: '자체', cat_no: 'PC-2026-01', unit: 'tube', qty: 12, status: '소분', location: loc0, spec: '100 µL', description: '환자정보 입력 금지', min_stock: 0 },
   ], { color: 'FFB0BCC8', required: COLUMNS.map(([, , req], i) => (req ? i + 1 : 0)).filter(Boolean) });
@@ -254,6 +254,7 @@ export async function render(root) {
         await refreshBootstrap(); refreshAlertBadge();
         const skipped = [...checked.filter((c) => c.errs.length).map(({ r, errs }) => ({ row: r._row, message: errs.join(', ') })), ...res.errors].sort((a, b) => a.row - b.row);
         toast(`완료: ${res.ok}행 등록 (신규 제품 ${res.new_products}개, 입고 ${res.received}건)${skipped.length ? `, ${skipped.length}행 제외` : ''}`);
+        if (!root.isConnected) return;   // 등록하는 사이 다른 화면으로 이동함
         $('#x-preview').innerHTML = `<p class="ok-box">✔ ${res.ok}행 등록 — 신규 제품 ${res.new_products}개, 입고 ${res.received}건. <a href="#/stock">재고 현황 보기</a></p>
           ${skipped.length ? `<div class="warn-box"><div><b>등록되지 않은 행 ${skipped.length}개</b> — 엑셀에서 고친 뒤 이 행들만 다시 올려 주세요.
             <ul class="list small">${skipped.map((x) => `<li>${x.row}행: ${esc(x.message)}</li>`).join('')}</ul></div></div>` : ''}`;

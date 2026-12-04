@@ -83,12 +83,14 @@ export function attachProductPicker(input, { getProducts, onSelect, onCreate, sh
     list.children[active]?.scrollIntoView({ block: 'nearest' });
   };
 
-  input.addEventListener('input', () => {
+  input.addEventListener('input', (e) => {
     if (selected) { selected = null; onSelect(null); }
-    // 제품명이 정확히 하나와 일치하면 자동 선택
+    // 제품명이 정확히 하나와 일치하면 자동 선택.
+    // 단, 그 이름으로 시작하는 다른 제품이 있으면(예: "PBS" 와 "PBS 10X") 계속 입력할 수 있게 고르지 않음. 한글 조합 중에도 고르지 않음
     const q = input.value.trim().toLowerCase();
-    const exact = q && getProducts().filter((p) => p.name.toLowerCase() === q || productLabel(p).toLowerCase() === q);
-    if (exact && exact.length === 1) { choose(exact[0]); return; }
+    const all = getProducts();
+    const exact = q && !e.isComposing && all.filter((p) => p.name.toLowerCase() === q || productLabel(p).toLowerCase() === q);
+    if (exact && exact.length === 1 && !all.some((p) => p !== exact[0] && p.name.toLowerCase().startsWith(q))) { choose(exact[0]); return; }
     render();
   });
   input.addEventListener('focus', () => { if (!selected) render(); else input.select?.(); });

@@ -1,4 +1,4 @@
-# DB 백업 (암호화) — 매주 + 수동
+# DB 백업 (암호화) — 매일 + 수동
 # 1) 실제 DB 를 덤프  2) 빈 PostgreSQL 에 되살려 행 수·장부 대조로 검증  3) AES-256 암호화  4) Actions 산출물로 90일 보관
 # 필요한 저장소 Secrets (Settings > Secrets and variables > Actions > Secrets):
 #   SUPABASE_DB_URL    : Supabase > Connect > Session pooler 주소 (비밀번호 포함, postgresql://postgres.xxxx:...@...pooler.supabase.com:5432/postgres)
@@ -8,7 +8,7 @@ name: DB backup
 
 on:
   schedule:
-    - cron: '23 18 * * 0'    # 매주 월요일 03:23 (한국)
+    - cron: '23 18 * * *'    # 매일 03:23 (한국)
   workflow_dispatch:
     inputs:
       selftest:

@@ -1,20 +1,24 @@
 // 대시보드
-import { store, categoryNames, esc, fmtQty, fmtDate, fmtDateTime, refreshAlertBadge } from '../ui.js';
+import { store, categoryNames, esc, fmtQty, fmtDate, fmtDateTime, refreshAlertBadge, warnDays } from '../ui.js';
 import { icon } from '../icons.js';
 import { openFefoIssue, scanAndIssue } from '../actions.js';
 
 export const TYPE_COLOR = { 입고: 'green', 출고: 'blue', 이동: 'gray', 소분: 'purple', 상태변경: 'gray', 실사조정: 'orange', 폐기: 'red' };
 
 export async function render(root) {
-  const [products, stock, alerts, tx, orders] = await Promise.all([
+  const [products, stock, alertsRaw, tx, orders] = await Promise.all([
     store.api.rpc('list_products'), store.api.rpc('list_stock'), refreshAlertBadge(),
     store.api.rpc('list_transactions', { p_limit: 10 }), store.api.rpc('list_orders'),
   ]);
+  if (!root.isConnected) return;   // 불러오는 사이 다른 화면으로 이동함
+  const alertsFailed = alertsRaw === null;   // 경고를 불러오지 못함 ("경고 없음"으로 보이면 안 됨)
+  const alerts = alertsRaw || [];
   const openOrders = orders.filter((o) => ['요청', '주문중'].includes(o.status));
   const un = (k) => alerts.filter((a) => a.kind === k && !a.ack);
   const acked = (k) => alerts.filter((a) => a.kind === k && a.ack).length;   // 확인했지만 원인이 아직 남은 것
-  const tone = (k, bad) => (un(k).length ? bad : acked(k) ? 'orange' : 'ok');
-  const foot = (k, base) => `${base}${acked(k) ? ` · 확인 후 미해결 ${acked(k)}` : ''}`;
+  const tone = (k, bad) => (alertsFailed ? 'orange' : un(k).length ? bad : acked(k) ? 'orange' : 'ok');
+  const foot = (k, base) => (alertsFailed ? '불러오지 못함 · 새로고침' : `${base}${acked(k) ? ` · 확인 후 미해결 ${acked(k)}` : ''}`);
+  const cnt = (k) => (alertsFailed ? '?' : un(k).length);
   const openAcked = alerts.filter((a) => a.ack).length;
   const active = products.filter((p) => p.active);
   const byCat = categoryNames(true).map((c) => [c, active.filter((p) => p.category === c).length]);
@@ -29,13 +33,13 @@ export async function render(root) {
 
   root.innerHTML = `
     <div class="stats">
-      ${stat('#/products', 'flask', 'brand', '등록 제품', active.length, byCat.filter(([, n]) => n).map(([c, n]) => `${c} ${n}`).join(' · ') || '제품 없음')}
+      ${stat('#/products', 'flask', 'brand', '등록 제품', active.length, byCat.filter(([, n]) => n).map(([c, n]) => `${esc(c)} ${n}`).join(' · ') || '제품 없음')}
       ${stat('#/stock', 'boxes', 'brand', '재고 항목', stock.length, 'Lot · 위치별')}
-      ${stat('#/alerts', 'alert', tone('expired', 'red'), '유효기간 만료', un('expired').length, foot('expired', '미확인'))}
-      ${stat('#/alerts', 'clock', tone('expiring', 'orange'), '유효기간 임박', un('expiring').length, foot('expiring', `${store.settings.expiry_warn_days ?? 30}일 이내 · 미확인`))}
+      ${stat('#/alerts', 'alert', tone('expired', 'red'), '유효기간 만료', cnt('expired'), foot('expired', '미확인'))}
+      ${stat('#/alerts', 'clock', tone('expiring', 'orange'), '유효기간 임박', cnt('expiring'), foot('expiring', `${warnDays()}일 이내 · 미확인`))}
       ${stat('#/orders', 'cart', openOrders.length ? 'brand' : 'ok', '진행 중 주문', openOrders.length,
         `요청 ${openOrders.filter((o) => o.status === '요청').length} · 주문중 ${openOrders.filter((o) => o.status === '주문중').length}`)}
-      ${stat('#/alerts', 'trendDown', tone('low', 'red'), '재고 부족', un('low').length, foot('low', '사용 가능 ≤ 최소 · 미확인'))}
+      ${stat('#/alerts', 'trendDown', tone('low', 'red'), '재고 부족', cnt('low'), foot('low', '사용 가능 ≤ 최소 · 미확인'))}
     </div>
     <div class="quick">
       <a class="btn primary" href="#/receive">${icon('inbound', 16)} 입고 등록</a>
@@ -62,6 +66,7 @@ export async function render(root) {
           <div><b>${esc(a.name)}</b><div class="muted small">${a.kind === 'low'
             ? `사용 가능 ${fmtQty(a.available ?? a.total)} / 최소 ${fmtQty(a.min_stock)} ${esc(a.unit)}${Number(a.incoming) > 0 ? ` · 입고 예정 ${fmtQty(a.incoming)}` : ''}`
             : `Lot ${esc(a.lot_no || '-')} · ${esc(fmtDate(a.expiry_date))} ${a.days_left < 0 ? `(${-a.days_left}일 지남)` : `(D-${a.days_left})`}`}</div></div></li>`).join('')}</ul>`
+          : alertsFailed ? `<div class="empty-state">${icon('alert', 28)}<p>경고를 불러오지 못했습니다. 새로고침해 주세요.</p></div>`
           : `<div class="empty-state">${icon('check', 28)}<p>확인할 경고가 없습니다.</p></div>`}
         ${openAcked ? `<p class="small acked-note">${icon('clock', 14)} 확인했지만 아직 해결되지 않은 경고 <b>${openAcked}건</b> — 만료 재고 폐기, 재입고 등으로 원인이 없어져야 사라집니다. <a href="#/alerts">경고함</a></p>` : ''}
       </section>

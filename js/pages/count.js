@@ -8,9 +8,11 @@ import { attachProductPicker } from '../picker.js';
 
 const REASONS_DOWN = ['미기록 사용', '파손/분실', '셈 착오·기록 오류', '기타'];
 const REASONS_UP = ['셈 착오·기록 오류', '기타'];
+const reasonsFor = (r, m) => (Number(m.counted) < r.expected ? REASONS_DOWN : REASONS_UP);
 const REASON_HINT = { '미기록 사용': '출고로 기록 (용도: 실사 확인)', '파손/분실': '실사 조정', '셈 착오·기록 오류': '실사 조정', 기타: '실사 조정' };
 const keyOf = (r) => `${r.lot_id}|${r.location_id}`;
 const draftKey = () => `stocktake-draft:${store.me?.id || ''}`;
+const newKey = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`);
 const loadDraft = () => { try { return JSON.parse(localStorage.getItem(draftKey()) || 'null'); } catch { return null; } };
 const saveDraft = (d) => { try { localStorage.setItem(draftKey(), JSON.stringify(d)); } catch { /* 저장 불가 시 무시 */ } };
 const clearDraft = () => { try { localStorage.removeItem(draftKey()); } catch { /* */ } };
@@ -31,6 +33,7 @@ export async function render(root) {
 async function start(root, draft) {
   await refreshBootstrap();
   const [stock, history] = await Promise.all([store.api.rpc('list_stock'), store.api.rpc('list_stocktakes', { p_limit: 30 })]);
+  if (!root.isConnected) return;   // 불러오는 사이 다른 화면으로 이동함
   const counts = new Map();
   stock.forEach((s) => counts.set(s.location_id, (counts.get(s.location_id) || 0) + 1));
   const tree = locationTree();
@@ -78,7 +81,7 @@ async function start(root, draft) {
         .map((s) => ({ lot_id: s.lot_id, location_id: s.location_id, expected: Number(s.qty), unit: s.unit, name: s.name, company: s.company,
           cat_no: s.cat_no, category: s.category, subcategory: s.subcategory, lot_no: s.lot_no, expiry_date: s.expiry_date, status: s.status,
           gtin: s.gtin, parent_lot_id: s.parent_lot_id }));
-      const d = { location_id: locId, started_at: new Date().toISOString(), rows, marks: {}, found: [], note: '' };
+      const d = { location_id: locId, started_at: new Date().toISOString(), key: newKey(), rows, marks: {}, found: [], note: '' };
       saveDraft(d);
       location.hash = '#/count?resume';
       return;
@@ -115,14 +118,14 @@ function counting(root, d) {
   const status = (r) => { const m = mark(keyOf(r)); if (!m || m.counted === null || m.counted === undefined || m.counted === '') return 'todo'; return Number(m.counted) === r.expected ? 'ok' : 'diff'; };
   const save = () => { saveDraft(d); summary(); };
   const summary = () => {
+    if (!root.isConnected) return;
     const st = d.rows.map(status);
     const done = st.filter((x) => x !== 'todo').length, diff = st.filter((x) => x === 'diff').length;
     $('#c-sum').innerHTML = `확인 <b>${done}</b>/${total} · 차이 <b class="${diff ? 'low' : ''}">${diff}</b>${d.found.length ? ` · 발견 ${d.found.length}` : ''}`;
     $('#c-bar').style.width = `${total ? Math.round((done / total) * 100) : 100}%`;
   };
   const reasonSel = (r, m) => {
-    const down = Number(m.counted) < r.expected;
-    const list = down ? REASONS_DOWN : REASONS_UP;
+    const list = reasonsFor(r, m);
     return `<div class="reason-row">
       <select data-f="reason" aria-label="차이 사유">${options(list, m.reason || '', '차이 사유 선택 *')}</select>
       <input data-f="note" maxlength="100" placeholder="메모 (선택)" value="${esc(m.note || '')}">
@@ -146,6 +149,7 @@ function counting(root, d) {
     </div>`;
   };
   const draw = () => {
+    if (!root.isConnected) return;
     const q = state.q.trim().toLowerCase();
     const list = d.rows.filter((r) => (state.filter === 'all' || status(r) === state.filter) &&
       (!q || [r.name, r.lot_no, r.cat_no, r.company, r.subcategory].some((v) => String(v || '').toLowerCase().includes(q))));
@@ -180,7 +184,12 @@ function counting(root, d) {
     const m = d.marks[k] || (d.marks[k] = {});
     if (el.dataset.f === 'counted') {
       if (el.value === '') delete d.marks[k];
-      else { m.counted = Number(el.value); if (m.counted < 0) m.counted = 0; }
+      else {
+        m.counted = Number(el.value); if (m.counted < 0) m.counted = 0;
+        // 차이 방향이 바뀌면(부족 ↔ 초과) 맞지 않는 사유는 지움: 화면에는 빈칸인데 이전 사유가 그대로 반영되는 것 방지
+        const r = d.rows.find((x) => keyOf(x) === k);
+        if (m.reason && r && !reasonsFor(r, m).includes(m.reason)) delete m.reason;
+      }
       save(); redrawItem(k);
       root.querySelector(`.count-item[data-k="${k}"] [data-f=reason]`)?.focus();
     } else { m[el.dataset.f] = el.value; save(); if (el.dataset.f === 'reason') redrawItem(k); }
@@ -240,9 +249,10 @@ async function review(root, d, status) {
   const checked = d.rows.filter((r) => status(r) !== 'todo');
   const diffs = d.rows.filter((r) => status(r) === 'diff');
   const todo = d.rows.length - checked.length;
-  const missing = diffs.filter((r) => !d.marks[keyOf(r)].reason);
+  const missing = diffs.filter((r) => { const m = d.marks[keyOf(r)]; return !m.reason || !reasonsFor(r, m).includes(m.reason); });
   if (missing.length) { toast(`차이가 있는 ${missing.length}건의 사유를 골라 주세요.`, 'error'); return; }
   if (!checked.length && !d.found.length) { toast('확인한 항목이 없습니다.', 'error'); return; }
+  if (!d.key) { d.key = newKey(); saveDraft(d); }   // 같은 실사가 두 번 반영되지 않도록 서버가 이 값으로 중복을 걸러냄
   const res = await modal({
     title: '실사 반영 확인', submitLabel: '반영', wide: true,
     body: `
@@ -259,7 +269,7 @@ async function review(root, d, status) {
       <p class="hint">반영은 <b>셀 때 본 차이만큼</b> 현재 수량에 적용됩니다. 실사 도중 다른 사람이 출고한 내역은 그대로 유지됩니다.</p>
       <label>실사 메모<input name="note" maxlength="200" placeholder="예: 12월 정기 실사" value="${esc(d.note || '')}"></label>`,
     onSubmit: (f, v) => store.api.rpc('submit_stocktake', { p: {
-      location_id: d.location_id, note: v.note,
+      location_id: d.location_id, note: v.note, client_key: d.key,
       items: checked.map((r) => { const m = d.marks[keyOf(r)]; return { lot_id: r.lot_id, location_id: r.location_id, expected: r.expected, counted: Number(m.counted), reason: m.reason || '', note: m.note || '' }; }),
       found: d.found.map((x) => ({ product_id: x.product_id, lot_no: x.lot_no, expiry_date: x.expiry_date, qty: x.qty, location_id: x.location_id, note: x.note })),
     } }),

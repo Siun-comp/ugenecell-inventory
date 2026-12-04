@@ -3,7 +3,8 @@ import { TYPE_COLOR } from './dashboard.js';
 import { exportTransactions, exportAudit, exportLotTrace } from '../exports.js';
 import { store, esc, $, $$, fmtQty, fmtDate, fmtDateTime, today, options, TX_TYPES, debounce, toast, catTag, statusBadge, expiryBadge } from '../ui.js';
 
-const state = { mode: 'tx', from: today(-30), to: today(), type: '', entity: '', q: '', lotQ: '' };
+// auto: 기간을 직접 바꾸기 전까지는 화면을 열 때마다 '최근 30일 ~ 오늘'로 다시 맞춤 (탭을 밤새 열어 둬도 오늘 기록이 보이도록)
+const state = { mode: 'tx', from: today(-30), to: today(), auto: true, type: '', entity: '', q: '', lotQ: '' };
 export const AUDIT_ENTITIES = ['제품', 'Lot', '보관위치', '분류', '사용자', '설정'];
 const ENTITY_CLS = { 제품: 'blue', Lot: 'purple', 보관위치: 'green', 분류: 'orange', 사용자: 'gray', 설정: 'gray' };
 
@@ -22,15 +23,20 @@ export async function render(root) {
   const params = new URLSearchParams(location.hash.split('?')[1] || '');
   const startLot = params.get('lot');
   if (startLot) state.mode = 'lot';
+  if (state.auto) { state.from = today(-30); state.to = today(); }
 
   root.innerHTML = `
     <div class="tabs"><button data-mode="tx">입출고 기록</button><button data-mode="audit">변경 이력</button><button data-mode="lot">Lot 추적</button></div>
     <section class="card" id="h-card"></section>`;
   const card = $('#h-card');
+  // 탭을 빨리 바꾸거나 화면을 떠난 뒤 늦게 도착한 응답이 지금 화면을 건드리지 못하게 함
+  let view = 0;
+  const stale = (my) => my !== view || !root.isConnected;
   const setTabs = () => $$('.tabs [data-mode]', root).forEach((b) => b.classList.toggle('sel', b.dataset.mode === state.mode));
 
   // ---------- 입출고 기록 / 변경 이력 ----------
   const renderList = async () => {
+    const my = ++view;
     const isTx = state.mode === 'tx';
     card.innerHTML = `
       <div class="toolbar">
@@ -45,6 +51,7 @@ export async function render(root) {
     let rows = isTx
       ? await store.api.rpc('list_transactions', { p_from: state.from || null, p_to: state.to || null, p_limit: 5000 })
       : await store.api.rpc('list_audit', { p_from: state.from || null, p_to: state.to || null, p_limit: 5000 });
+    if (stale(my)) return;
     const filtered = () => {
       const q = state.q.trim().toLowerCase();
       if (isTx) return rows.filter((t) => (!state.type || t.type === state.type) &&
@@ -53,6 +60,7 @@ export async function render(root) {
         (!q || [a.entity_label, a.detail, a.action, a.user_name].some((v) => String(v || '').toLowerCase().includes(q))));
     };
     const draw = () => {
+      if (stale(my)) return;
       const list = filtered();
       $('#h-count').textContent = `${list.length}건${rows.length >= 5000 ? ' (최대 5000건까지 표시. 기간을 좁혀 주세요)' : ''}`;
       if (!isTx) { $('#h-body').innerHTML = auditList(list); return; }
@@ -69,7 +77,7 @@ export async function render(root) {
         <td data-label="사용자" class="small nowrap">${esc(t.user_name)}</td></tr>`).join('')
         : `<tr><td colspan="8" class="muted center">기록이 없습니다.</td></tr>`}</tbody></table></div>`;
     };
-    const reload = async () => { state.from = $('#h-from').value; state.to = $('#h-to').value; await renderList(); };
+    const reload = async () => { state.from = $('#h-from').value; state.to = $('#h-to').value; state.auto = false; await renderList(); };
     $('#h-from').addEventListener('change', reload);
     $('#h-to').addEventListener('change', reload);
     $('#h-type').addEventListener('change', (e) => { if (isTx) state.type = e.target.value; else state.entity = e.target.value; draw(); });
@@ -83,12 +91,14 @@ export async function render(root) {
 
   // ---------- Lot 추적 ----------
   const renderLotSearch = async () => {
+    const my = ++view;
     card.innerHTML = `
       <div class="toolbar"><input id="lot-q" type="search" placeholder="Lot 번호, 제품명, Cat#, 회사 검색 (다 쓴 Lot 포함)" value="${esc(state.lotQ)}"></div>
       <p class="hint">Lot을 고르면 입고 → 소분(하위 Lot) → 상태 분리 → 이동·출고(용도) → 정보 수정까지 한 흐름으로 보여 줍니다. 재고 현황의 작업 메뉴나 기록의 Lot 번호를 눌러도 열립니다.</p>
       <div id="lot-results"><div class="loading"><span class="spinner"></span>불러오는 중…</div></div>`;
     const search = async () => {
       const rows = await store.api.rpc('search_lots', { p_q: state.lotQ });
+      if (stale(my)) return;
       $('#lot-results').innerHTML = rows.length ? `<ul class="lot-results">${rows.slice(0, 80).map((l) => `
         <li data-lot="${l.lot_id}"><div class="grow"><b>Lot ${esc(l.lot_no || '-')}</b> ${l.parent_lot_id ? '<span class="badge purple">소분</span>' : ''} ${statusBadge(l.status)}
           <div>${catTag(l.category, l.subcategory)} ${esc(l.name)} <span class="muted small">${esc(l.company)} · ${esc(l.cat_no)}</span></div>
@@ -102,8 +112,10 @@ export async function render(root) {
   };
 
   const renderTrace = async (lotId) => {
+    const my = ++view;
     card.innerHTML = '<div class="loading"><span class="spinner"></span>불러오는 중…</div>';
     const tr = await store.api.rpc('lot_trace', { p_lot: Number(lotId) });
+    if (stale(my)) return;
     const p = tr.product;
     const lotName = new Map(tr.lots.map((l) => [Number(l.id), `${l.lot_no || '-'}${l.parent_lot_id ? ' (소분)' : ''}${l.status !== '미개봉' ? ` · ${l.status}` : ''}`]));
     const inUnits = (type) => {

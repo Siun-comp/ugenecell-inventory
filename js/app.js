@@ -1,7 +1,7 @@
 // 앱 시작, 로그인, 라우팅
 import { CONFIG } from './config.js';
 import { createBackend, isDemo } from './backend.js';
-import { store, esc, $, $$, toast, modal, refreshBootstrap, refreshAlertBadge, refreshPurposes } from './ui.js';
+import { store, esc, $, $$, toast, modal, closeModals, refreshBootstrap, refreshAlertBadge, refreshPurposes } from './ui.js';
 import { icon } from './icons.js';
 
 const ROUTES = {
@@ -213,7 +213,7 @@ function renderShell() {
   $('#side-close').onclick = () => setOpen(false);
   $('#scrim').onclick = () => setOpen(false);
   $('#nav').addEventListener('click', () => setOpen(false));
-  $('#logout').onclick = async () => { await store.api.signOut(); location.hash = ''; start(); };
+  $('#logout').onclick = async () => { closeModals(); await store.api.signOut(); store.me = null; loginPw = ''; location.hash = ''; start(); };
   $('#me-btn').onclick = async () => {
     const ok = await modal({ title: '내 정보', submitLabel: '이름 저장',
       body: `<label>이름 (기록에 표시)<input name="name" required value="${esc(store.me.name)}"></label>
@@ -227,24 +227,30 @@ function renderShell() {
 let routeSeq = 0;
 async function route() {
   const key = (location.hash.replace(/^#\/?/, '').split('?')[0]) || 'dashboard';
-  const rk = ROUTES[key] && (!ROUTES[key].admin || store.me.role === 'admin') ? key : 'dashboard';
+  const rk = Object.hasOwn(ROUTES, key) && (!ROUTES[key].admin || store.me.role === 'admin') ? key : 'dashboard';
   const r = ROUTES[rk];
   $$('#nav a').forEach((a) => a.classList.toggle('sel', a.dataset.route === rk));
   const page = $('#page');
   if (!page) return;
+  closeModals();   // 화면이 바뀌면 떠 있던 창은 닫음 (뒤로 가기로 창만 남는 것 방지)
   $('#page-title').textContent = r.title;
   $('#page-sub').textContent = r.sub;
   const seq = ++routeSeq;
-  page.innerHTML = '<div class="loading"><span class="spinner"></span>불러오는 중…</div>';
+  // 화면마다 새 상자에 그림: 이전 화면이 늦게 받은 응답으로 지금 화면을 덮어쓰지 못함
+  // (이전 상자는 문서에서 떨어져 있어 root.isConnected === false → 각 화면이 이를 보고 그리기를 멈춤)
+  const el = document.createElement('div');
+  el.className = 'page-root';
+  el.innerHTML = '<div class="loading"><span class="spinner"></span>불러오는 중…</div>';
+  page.replaceChildren(el);
   try {
     const mod = await r.load();
     if (seq !== routeSeq) return;
-    page.innerHTML = '';
+    el.innerHTML = '';
     document.title = `${r.title} · ${fullTitle}`;
-    await mod.render(page);
+    await mod.render(el);
   } catch (err) {
     console.error(err);
-    if (seq === routeSeq) page.innerHTML = `<div class="card"><p class="form-error">${esc(err.message)}</p></div>`;
+    if (seq === routeSeq) el.innerHTML = `<div class="card"><p class="form-error">${esc(err.message)}</p></div>`;
   }
 }
 
@@ -252,8 +258,8 @@ async function start() {
   const session = await store.api.session();
   if (!session) return renderLogin();
   const b = await refreshBootstrap();
-  if (!b.me) { await store.api.signOut(); return renderLogin('login', '계정 정보를 찾을 수 없습니다.'); }
-  if (!b.me.active) return renderPending();
+  if (!b.me) { loginPw = ''; await store.api.signOut(); return renderLogin('login', '계정 정보를 찾을 수 없습니다.'); }
+  if (!b.me.active) { loginPw = ''; return renderPending(); }
   if (b.me.must_change_password) return renderForceChange();
   loginPw = '';
   renderShell();

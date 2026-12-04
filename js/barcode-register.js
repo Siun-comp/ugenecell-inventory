@@ -107,8 +107,11 @@ export async function bulkBarcodeRegister() {
       : '<p class="muted center">아직 찍은 바코드가 없습니다. 위 칸에 스캐너로 찍거나 [연속 스캔]을 누르세요.</p>';
     dlgRef.querySelectorAll('[data-f=link]').forEach((inp) => {
       const i = Number(inp.closest('tr').dataset.i);
-      attachProductPicker(inp, { getProducts: () => products.filter((p) => !p.gtin), emptyText: '바코드가 아직 없는 제품 중 일치하는 것이 없습니다.',
+      const pk = attachProductPicker(inp, { getProducts: () => products.filter((p) => !p.gtin), emptyText: '바코드가 아직 없는 제품 중 일치하는 것이 없습니다.',
         onSelect: (p) => { rows[i].linkId = p?.id ?? null; rows[i].linkLabel = p ? productLabel(p) : ''; saveDraft(rows); } });
+      // 다시 그린 뒤에도 '선택됨' 상태를 이어받아야, 칸을 지우거나 고쳐 쓸 때 이전 선택이 풀림 (안 그러면 화면과 다른 제품에 연결됨)
+      const cur = rows[i].linkId && products.find((p) => p.id === rows[i].linkId);
+      if (cur) pk.set(cur); else if (rows[i].linkId) { rows[i].linkId = null; rows[i].linkLabel = ''; inp.value = ''; }
     });
     const btn = dlgRef.querySelector('button[type=submit]');
     btn.textContent = n ? `${n}건 등록` : '등록';

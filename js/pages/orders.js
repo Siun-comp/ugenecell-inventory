@@ -1,6 +1,6 @@
 // 주문 요청 / 발주 관리
 import { store, availableOf, stockText, esc, $, $$, fmtQty, fmtDate, fmtDateTime, today, options, categoryNames, STATUSES, locationOptions,
-  modal, toast, debounce, downloadXlsx, refreshAlertBadge } from '../ui.js';
+  modal, confirmBox, confirmLargeQty, toast, debounce, downloadXlsx, refreshAlertBadge } from '../ui.js';
 import { icon } from '../icons.js';
 import { scanButton, attachScan } from '../scanner.js';
 import { attachProductPicker } from '../picker.js';
@@ -111,8 +111,15 @@ async function receiveOrder(o) {
       if (r.lot) f.lot_no.value = r.lot;
       if (r.expiry) f.expiry_date.value = r.expiry;
     } }),
-    onSubmit: (f, d) => api().rpc('receive_order', { p_order: o.id, p: {
-      qty: Number(d.qty), lot_no: d.lot_no, expiry_date: d.expiry_date, location_id: Number(d.location_id), status: d.status, note: d.note } }),
+    onSubmit: async (f, d) => {
+      const qty = Number(d.qty);
+      // 주문 수량을 넘는 입고는 막지 않되(실제로 더 올 수 있음) 오타일 수 있으니 한 번 확인
+      if (qty > remain + 1e-9 && !(await confirmBox('주문 수량 초과',
+        `남은 수량은 <b>${fmtQty(remain)} ${esc(o.unit)}</b> 인데 <b>${fmtQty(qty)} ${esc(o.unit)}</b> 을(를) 입고하려고 합니다. 맞습니까?`, { label: '그대로 입고' }))) return false;
+      if (!(await confirmLargeQty(qty, o.unit))) return false;
+      return api().rpc('receive_order', { p_order: o.id, p: {
+        qty, lot_no: d.lot_no, expiry_date: d.expiry_date, location_id: Number(d.location_id), status: d.status, note: d.note } });
+    },
   });
   if (ok !== undefined) { toast('입고 처리했습니다.'); refreshAlertBadge(); return true; }
   return false;
@@ -194,6 +201,7 @@ async function adminFix(o) {
       <div class="summary small"><b>${esc(o.item_name)}</b> · ${orderBadge(o.status)} · 입고 ${fmtQty(o.received_qty)} / ${fmtQty(o.qty)} ${esc(o.unit)}</div>
       <div class="grid2">
         <label>수량 (${esc(o.unit)})<input name="qty" type="number" step="any" min="0" value="${o.qty}"></label>
+        <label>단위<input name="unit" list="unit-list" maxlength="20" value="${esc(o.unit)}"></label>
         <label>긴급도<select name="urgency"><option ${o.urgency === '보통' ? 'selected' : ''}>보통</option><option ${o.urgency === '긴급' ? 'selected' : ''}>긴급</option></select></label>
         <label>요청자${sel('requested_by', o.requested_by)}</label>
         <label>발주자${o.ordered_by ? sel('ordered_by', o.ordered_by) : '<input disabled value="(아직 발주 전)">'}</label>
@@ -285,7 +293,7 @@ export async function render(root) {
 
   let rows = [];
   const sel = new Set();
-  const load = async () => { rows = await api().rpc('list_orders'); for (const id of [...sel]) if (!rows.some((o) => o.id === id && o.status === '요청')) sel.delete(id); draw(); };
+  const load = async () => { const r = await api().rpc('list_orders'); if (!root.isConnected) return; rows = r; for (const id of [...sel]) if (!rows.some((o) => o.id === id && o.status === '요청')) sel.delete(id); draw(); };
   const filtered = () => {
     const q = state.q.trim().toLowerCase();
     return rows.filter((o) => TABS[state.tab].test(o) &&
@@ -301,6 +309,7 @@ export async function render(root) {
       <button class="btn primary" id="o-place" ${sel.size ? '' : 'disabled'}>${icon('cart', 16)} 선택 발주 (${sel.size})</button>`;
   };
   const draw = () => {
+    if (!root.isConnected) return;   // 다른 화면으로 이동했으면 그리지 않음
     $$('.tabs.inline button', root).forEach((b) => b.classList.toggle('sel', b.dataset.tab === state.tab));
     for (const [k, t] of Object.entries(TABS)) { const n = rows.filter(t.test).length; const el = root.querySelector(`[data-n=${k}]`); if (el) el.textContent = k === 'all' || k === 'done' ? '' : (n || ''); }
     const list = filtered();

@@ -16,7 +16,9 @@ function yymmdd(s) {
   const yy = +s.slice(0, 2), mm = +s.slice(2, 4); let dd = +s.slice(4, 6);
   if (mm < 1 || mm > 12) return '';
   const year = yy >= 51 ? 1900 + yy : 2000 + yy; // GS1: 현재 기준 ±50년 (단순화)
-  if (dd === 0) dd = new Date(year, mm, 0).getDate(); // 일자 00 = 그 달 말일
+  const last = new Date(year, mm, 0).getDate();
+  if (dd === 0) dd = last; // 일자 00 = 그 달 말일
+  if (dd > last) return ''; // 없는 날짜(예: 2월 31일)는 버림: 잘못된 값이 조용히 들어가지 않게
   const p = (n) => String(n).padStart(2, '0');
   return `${year}-${p(mm)}-${p(dd)}`;
 }
@@ -101,10 +103,9 @@ export async function scanWithCamera() {
       const msg = dlg.querySelector('#scan-msg');
       dlg.addEventListener('close', stop);
       try {
-        [stream, detector] = await Promise.all([
-          navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false }),
-          getDetector(),
-        ]);
+        const cam = navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+        cam.then((s) => { stream = s; if (stopped) stop(); }, () => {});   // 판독기 준비가 실패해도 카메라는 끌 수 있게 먼저 잡아 둠
+        [stream, detector] = await Promise.all([cam, getDetector()]);
         if (stopped) return stop();
         video.srcObject = stream; await video.play();
         msg.textContent = '라벨의 바코드를 네모 안에 맞춰 주세요. 작은 2D 코드는 10~15cm 거리에서 잘 읽힙니다.';
@@ -124,6 +125,7 @@ export async function scanWithCamera() {
         };
         tick();
       } catch (e) {
+        stop();   // 판독기 준비 실패 등: 켜진 카메라가 있으면 끔
         msg.innerHTML = `<span class="low">카메라를 열 수 없습니다: ${esc(e.message || e.name)}</span><br>브라우저의 카메라 권한을 허용했는지 확인하세요.`;
       }
     },
@@ -149,10 +151,9 @@ export async function scanContinuous(onCode) {
       const video = dlg.querySelector('video'), msg = dlg.querySelector('#scan-msg'), log = dlg.querySelector('#scan-log');
       dlg.addEventListener('close', stop);
       try {
-        [stream, detector] = await Promise.all([
-          navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false }),
-          getDetector(),
-        ]);
+        const cam = navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+        cam.then((s) => { stream = s; if (stopped) stop(); }, () => {});   // 판독기 준비가 실패해도 카메라는 끌 수 있게 먼저 잡아 둠
+        [stream, detector] = await Promise.all([cam, getDetector()]);
         if (stopped) return stop();
         video.srcObject = stream; await video.play();
         msg.textContent = '박스를 하나씩 비춰 주세요. 읽힐 때마다 진동하고 아래에 쌓입니다. 끝나면 "다 찍었음".';
@@ -162,6 +163,7 @@ export async function scanContinuous(onCode) {
           try {
             const codes = await detector.detect(video);
             const best = codes.find((c) => c.format === 'data_matrix') || codes[0];
+            if (stopped) return;   // 판독 중에 창을 닫았으면 추가하지 않음
             if (best && !(best.rawValue === last && Date.now() - lastAt < 2500)) {
               last = best.rawValue; lastAt = Date.now();
               navigator.vibrate?.(60);
@@ -175,6 +177,7 @@ export async function scanContinuous(onCode) {
         };
         tick();
       } catch (e) {
+        stop();   // 판독기 준비 실패 등: 켜진 카메라가 있으면 끔
         msg.innerHTML = `<span class="low">카메라를 열 수 없습니다: ${esc(e.message || e.name)}</span><br>브라우저의 카메라 권한을 허용했는지 확인하세요.`;
       }
     },

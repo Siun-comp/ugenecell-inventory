@@ -33,7 +33,7 @@ export async function render(root) {
     </div>`;
 
   let rows = [];
-  const load = async () => { rows = await store.api.rpc('list_stock'); draw(); };
+  const load = async () => { const r = await store.api.rpc('list_stock'); if (!root.isConnected) return; rows = r; draw(); };   // 다른 화면으로 이동했으면 그리지 않음
 
   const filtered = () => {
     const q = state.q.trim().toLowerCase();
@@ -59,6 +59,7 @@ export async function render(root) {
   };
 
   const draw = () => {
+    if (!root.isConnected) return;
     drawTree();
     const list = filtered();
     $('#stock-title').innerHTML = `<b>${state.loc ? esc(locationPath(state.loc)) : '전체 위치'}</b> <span class="muted">· ${list.length}건</span>`;

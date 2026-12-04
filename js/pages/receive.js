@@ -1,5 +1,5 @@
 // 입고: 제품 검색(초성) · 새 제품 빠른 등록 · 바코드 · 다시 입고
-import { store, stockText, esc, $, fmtQty, fmtDateTime, today, options, STATUSES, categorySelects, bindCategorySelects, catTag, locationOptions, toast, refreshAlertBadge } from '../ui.js';
+import { store, stockText, esc, $, fmtQty, fmtDateTime, today, options, STATUSES, categorySelects, bindCategorySelects, catTag, locationOptions, toast, refreshAlertBadge, confirmLargeQty } from '../ui.js';
 import { scanButton, attachScan } from '../scanner.js';
 import { attachProductPicker } from '../picker.js';
 import { suggestFromBarcode, sourceNote } from '../lookup.js';
@@ -77,6 +77,7 @@ export async function render(root) {
 
   const loadProducts = async () => {
     products = (await store.api.rpc('list_products')).filter((p) => p.active);
+    if (!root.isConnected) return;   // 다른 화면으로 이동했으면 그리지 않음
     $('#company-list').innerHTML = [...new Set(products.map((p) => p.company))].map((c) => `<option value="${esc(c)}">`).join('');
   };
 
@@ -168,6 +169,7 @@ export async function render(root) {
 
   const loadRecent = async () => {
     const tx = (await store.api.rpc('list_transactions', { p_limit: 300 })).filter((t) => t.type === '입고');
+    if (!root.isConnected) return;
     const seen = new Set();
     const uniq = tx.filter((t) => { const k = t.product_id; if (seen.has(k)) return false; seen.add(k); return true; }).slice(0, 12);
     $('#recent').classList.remove('muted');
@@ -202,6 +204,7 @@ export async function render(root) {
       if (!(qty > 0)) throw new Error('수량을 입력하세요.');
       btn.disabled = true;
       let p = picker.get();
+      if (!(await confirmLargeQty(qty, mode === 'new' ? f.n_unit.value.trim() : p?.unit))) return;
       if (mode === 'new') {
         const name = f.n_name.value.trim(), unit = f.n_unit.value.trim(), company = f.n_company.value.trim();
         let cat = f.n_cat_no.value.trim();
@@ -223,16 +226,19 @@ export async function render(root) {
         product_id: p.id, qty, location_id: Number(f.location_id.value), lot_no: f.lot_no.value, expiry_date: f.expiry_date.value,
         status: f.status.value, received_date: f.received_date.value, note: f.note.value } });
       toast(`${p.name} ${fmtQty(qty)} ${p.unit} 입고 완료`);
+      refreshAlertBadge();
+      if (!root.isConnected) return;   // 저장하는 사이 다른 화면으로 이동함
       lastLoc = f.location_id.value;
       f.qty.value = ''; f.lot_no.value = ''; f.expiry_date.value = ''; f.note.value = ''; f.barcode.value = '';
+      pendingGtin = ''; pendingInfo = null;   // 연결하지 않은 바코드 정보가 다음 입고·새 제품에 따라가지 않게
       root.querySelector('.scan-info')?.replaceChildren();
       picker.clear(); showInfo(null); renderLink();
       await Promise.all([loadProducts(), loadRecent()]);
-      refreshAlertBadge();
     } catch (err) { toast(err.message, 'error'); } finally { btn.disabled = false; }
   });
 
   await Promise.all([loadProducts(), loadRecent()]);
+  if (!root.isConnected) return;
   const pre = params.get('product') && products.find((p) => p.id === Number(params.get('product')));
   if (pre) prefill(pre, params.get('loc'));
 }

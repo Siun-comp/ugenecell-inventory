@@ -202,7 +202,8 @@ export async function scanAndIssue(raw) {
   const r = parseBarcode(raw);
   const [stock, products] = await Promise.all([api().rpc('list_stock'), api().rpc('list_products')]);
   const prod = (r.gtin && products.find((p) => p.gtin === r.gtin)) || products.find((p) => p.cat_no.toLowerCase() === r.raw.toLowerCase());
-  const lotNo = (r.lot || (!prod && !r.gtin ? r.raw : '')).toLowerCase();
+  // 숫자만으로 된 Lot 바코드(8·12~14자리)는 제품 바코드처럼 보이므로, 맞는 제품이 없으면 Lot 번호로도 찾아봄
+  const lotNo = (r.lot || (!prod && (!r.gtin || !r.gs1) ? r.raw : '')).toLowerCase();
   let rows = stock.filter((s) => (!prod || s.product_id === prod.id) && (!lotNo || String(s.lot_no).toLowerCase() === lotNo));
   if (!prod && !lotNo) rows = [];
   if (rows.length === 1) return runAction('consume', rows[0]);
@@ -269,6 +270,8 @@ export function openProductModal(p = {}) {
     onOpen: (dlg) => { bindCategorySelects(dlg); bindGtinField(dlg); },
     onSubmit: async (f, d) => {
       const payload = { ...d, id: p.id ?? null, min_stock: d.min_stock === '' ? 0 : Number(d.min_stock) };
+      // 세부분류가 없는 분류로 바꾸면 세부분류 칸이 꺼져 값이 전송되지 않음 → 빈 값으로 명시해 이전 세부분류가 남지 않게
+      if (f.elements.subcategory?.disabled) payload.subcategory = '';
       if (p.id && store.me.role === 'admin') payload.active = f.elements.active?.checked ?? true;
       delete payload.active_raw;
       const id = await api().rpc('save_product', { p: payload });

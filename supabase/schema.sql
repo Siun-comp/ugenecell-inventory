@@ -62,7 +62,7 @@ create table if not exists public.lots (
   unit          text not null,                -- 이 재고단위의 단위 (소분 시 바뀜)
   factor        numeric not null default 1 check (factor > 0), -- 기본단위 1 = 이 단위 몇 개
   parent_lot_id bigint references public.lots(id),
-  received_date date not null default current_date,
+  received_date date not null default ((now() at time zone 'Asia/Seoul')::date),
   note          text not null default '',
   created_at    timestamptz not null default now(),
   created_by    uuid references public.profiles(id)
@@ -145,6 +145,9 @@ create table if not exists public.stocktake_items (
   note          text not null default ''
 );
 create index if not exists stocktake_items_idx on public.stocktake_items(stocktake_id);
+-- 같은 실사가 두 번 반영되지 않게 하는 키 (화면이 실사를 시작할 때 만든 값)
+alter table public.stocktakes add column if not exists client_key text;
+create unique index if not exists stocktakes_client_key on public.stocktakes(client_key) where client_key is not null;
 alter table public.stocktakes      enable row level security;
 alter table public.stocktake_items enable row level security;
 
@@ -315,13 +318,22 @@ language sql stable security definer set search_path = public as $$
   where l.product_id = p_product;
 $$;
 
+-- 날짜 기준은 한국 시간. DB 는 UTC 로 돌아가므로 DB 의 "오늘"을 그대로 쓰면 오전 9시 전에는 "어제"가 되어
+-- 어제 만료된 Lot 이 사용 가능으로 남고, 기록의 날짜 조회도 9시간 밀린다.
+create or replace function public._today() returns date
+language sql stable as $$ select (now() at time zone 'Asia/Seoul')::date $$;
+-- 날짜 d 의 한국 시간 0시 (기록을 한국 날짜 기준으로 자르기 위함)
+create or replace function public._day_start(d date) returns timestamptz
+language sql stable as $$ select d::timestamp at time zone 'Asia/Seoul' $$;
+alter table public.lots alter column received_date set default ((now() at time zone 'Asia/Seoul')::date);
+
 -- 사용 가능 재고: 만료·보류·폐기대기 제외 (FEFO 출고 대상과 같은 기준). 재고 부족 경고는 이 값으로 판단
 create or replace function public._product_available(p_product bigint) returns numeric
 language sql stable security definer set search_path = public as $$
   select coalesce(sum(s.qty / l.factor), 0)
   from public.stock s join public.lots l on l.id = s.lot_id
   where l.product_id = p_product and l.status not in ('보류','폐기대기')
-    and (l.expiry_date is null or l.expiry_date >= current_date);
+    and (l.expiry_date is null or l.expiry_date >= public._today());
 $$;
 
 -- 입고 예정: 주문중인 주문의 남은 수량 (제품 기본 단위로 주문한 것만)
@@ -369,6 +381,8 @@ create or replace function public._check_qty(p_qty numeric) returns void
 language plpgsql immutable as $$
 begin
   if p_qty is null or p_qty <= 0 then raise exception '수량은 0보다 커야 합니다.'; end if;
+  -- 수량 칸에 바코드가 찍히는 등 터무니없는 값 차단 (10억 초과)
+  if p_qty > 1000000000 then raise exception '수량이 너무 큽니다. 입력값을 확인하세요. (%)', p_qty; end if;
 end $$;
 
 -- 같은 속성의 재고단위가 있으면 재사용, 없으면 생성
@@ -390,7 +404,7 @@ begin
   if v_id is null then
     insert into public.lots(product_id, lot_no, expiry_date, status, unit, factor, parent_lot_id, note, received_date, created_by)
     values (p_product, coalesce(p_lot_no,''), p_expiry, p_status, p_unit, p_factor, p_parent,
-            coalesce(p_note,''), coalesce(p_received, current_date), p_uid)
+            coalesce(p_note,''), coalesce(p_received, public._today()), p_uid)
     returning id into v_id;
   end if;
   return v_id;
@@ -416,7 +430,7 @@ language sql stable security definer set search_path = public as $$
   from public.stock s join public.lots l on l.id = s.lot_id
   where l.product_id = p_product and l.unit = p_unit and s.qty > 0
     and l.status not in ('보류','폐기대기')
-    and (l.expiry_date is null or l.expiry_date >= current_date)
+    and (l.expiry_date is null or l.expiry_date >= public._today())
     and (p_location is null or s.location_id in (select public._loc_descendants(p_location)))
   order by 8;
 $$;
@@ -541,8 +555,8 @@ begin
       left join public.products p on p.id = t.product_id
       left join public.lots l on l.id = t.lot_id
       left join public.lots cl on cl.id = t.child_lot_id
-      where (p_from is null or t.created_at >= p_from)
-        and (p_to is null or t.created_at < p_to + 1)
+      where (p_from is null or t.created_at >= public._day_start(p_from))
+        and (p_to is null or t.created_at < public._day_start(p_to + 1))
         and (p_product is null or t.product_id = p_product)
       order by t.created_at desc, t.id desc
       limit greatest(1, least(coalesce(p_limit, 500), 1000000))
@@ -554,8 +568,12 @@ language plpgsql stable security definer set search_path = public as $$
 declare warn int;
 begin
   perform public._me();
-  select coalesce((value #>> '{}')::int, 30) into warn from public.settings where key = 'expiry_warn_days';
+  begin
+    select (value #>> '{}')::numeric::int into warn from public.settings where key = 'expiry_warn_days';
+  exception when others then warn := null;   -- 값이 잘못 저장되어 있어도 경고 조회는 계속되게
+  end;
   warn := coalesce(warn, 30);
+  if warn < 1 or warn > 3650 then warn := 30; end if;
   return coalesce((
     select jsonb_agg(a || jsonb_build_object(
              'ack', (select jsonb_build_object('user_name', u.name, 'acked_at', k.acked_at, 'note', k.note)
@@ -575,17 +593,17 @@ begin
       union all
       -- 유효기간 만료 / 임박 (재고가 남아있는 것만)
       select jsonb_build_object(
-               'key', case when l.expiry_date < current_date then 'expired:' else 'expiring:' end || l.id,
-               'kind', case when l.expiry_date < current_date then 'expired' else 'expiring' end,
-               'sort', case when l.expiry_date < current_date then 1 else 2 end,
+               'key', case when l.expiry_date < public._today() then 'expired:' else 'expiring:' end || l.id,
+               'kind', case when l.expiry_date < public._today() then 'expired' else 'expiring' end,
+               'sort', case when l.expiry_date < public._today() then 1 else 2 end,
                'product_id', p.id, 'lot_id', l.id, 'name', p.name, 'company', p.company, 'cat_no', p.cat_no,
                'lot_no', l.lot_no, 'status', l.status, 'unit', l.unit, 'expiry_date', l.expiry_date,
-               'days_left', l.expiry_date - current_date,
+               'days_left', l.expiry_date - public._today(),
                'total', (select sum(qty) from public.stock where lot_id = l.id),
                'locations', (select string_agg(public.location_path(location_id) || ' (' || qty || ')', ', ')
                              from public.stock where lot_id = l.id))
       from public.lots l join public.products p on p.id = l.product_id
-      where l.expiry_date is not null and l.expiry_date <= current_date + warn
+      where l.expiry_date is not null and l.expiry_date <= public._today() + warn
         and exists (select 1 from public.stock s where s.lot_id = l.id and s.qty > 0)
     ) z), '[]');
 end $$;
@@ -595,8 +613,9 @@ end $$;
 -- GTIN 정규화: 숫자만, 8/12/13자리는 14자리로 앞에 0 채움
 create or replace function public._norm_gtin(v text) returns text
 language sql immutable as $$
-  select case when coalesce(regexp_replace(v, '\D', '', 'g'), '') = '' then ''
-              else lpad(regexp_replace(v, '\D', '', 'g'), 14, '0') end;
+  -- 14자리보다 길면 자르지 않고 그대로 둠 → 호출한 쪽의 길이 검사에서 걸러짐 (잘라서 엉뚱한 번호가 저장되는 것 방지)
+  select case when d = '' then '' when length(d) > 14 then d else lpad(d, 14, '0') end
+  from (select coalesce(regexp_replace(v, '\D', '', 'g'), '') as d) x;
 $$;
 
 -- 스캔한 바코드를 기존 제품에 연결
@@ -609,6 +628,7 @@ begin
   select name into other from public.products where gtin = g and id <> p_product;
   if other is not null then raise exception '이 바코드는 이미 "%" 제품에 연결되어 있습니다.', other; end if;
   select * into old from public.products where id = p_product for update;
+  if old.id is null then raise exception '제품을 찾을 수 없습니다.'; end if;
   update public.products set gtin = g where id = p_product;
   perform public._audit('제품', p_product::text, old.name, '바코드 연결', 'GTIN: ' || coalesce(nullif(old.gtin,''), '(없음)') || ' → ' || g);
 end $$;
@@ -634,6 +654,9 @@ begin
   if v_sub is not null and not exists (select 1 from public.subcategories where category = v_cat and name = v_sub) then
     raise exception '"%" 분류에 "%" 세부분류가 없습니다.', v_cat, v_sub;
   end if;
+  if length(public._norm_gtin(p->>'gtin')) > 14 then
+    raise exception 'GTIN 은 숫자 14자리 이하입니다. 바코드 전체가 들어갔다면 GTIN 부분만 남기세요. (입력 %자리)', length(public._norm_gtin(p->>'gtin'));
+  end if;
   begin
     if old.id is null then
       insert into public.products(category, subcategory, name, company, cat_no, unit, spec, cas_no, hazard, description, min_stock, note, created_by, gtin)
@@ -656,6 +679,10 @@ begin
       where id = v_id;
       -- 기본 단위가 바뀌면 소분되지 않은 재고단위도 같이 변경
       update public.lots set unit = trim(p->>'unit') where product_id = v_id and parent_lot_id is null and factor = 1;
+      -- 진행 중인 주문의 단위도 같이 변경 (이름만 바뀌는 것, 수량 환산 없음). 안 하면 입고 예정 계산에서 빠지고 입고 때 단위가 어긋남
+      if old.unit is distinct from trim(p->>'unit') then
+        update public.orders set unit = trim(p->>'unit') where product_id = v_id and status in ('요청','주문중') and unit = old.unit;
+      end if;
       perform public._refresh_acks(v_id);
       select public._diff(to_jsonb(old), to_jsonb(n), '{"category":"분류","subcategory":"세부분류","name":"제품명","company":"회사","cat_no":"Cat#","unit":"단위","spec":"규격","gtin":"GTIN","cas_no":"CAS","hazard":"유해성","description":"설명","min_stock":"최소재고","note":"비고","active":"사용"}')
         into v_detail from public.products n where n.id = v_id;
@@ -668,22 +695,34 @@ begin
   return v_id;
 end $$;
 
--- 입고
-create or replace function public.receive(p jsonb) returns bigint
+-- 입고 (내부 구현). p_order 는 주문 입고(receive_order)에서만 넘어옴.
+-- 화면에서 직접 부르는 receive() 는 주문 번호를 지정할 수 없음 (아무 주문에나 입고 기록을 붙이는 것 방지)
+create or replace function public._receive_impl(p jsonb, p_order bigint) returns bigint
 language plpgsql security definer set search_path = public as $$
 declare me public.profiles := public._me(); prod public.products; v_lot bigint; v_qty numeric := (p->>'qty')::numeric;
+        v_loc bigint := nullif(p->>'location_id','')::bigint;
 begin
   perform public._check_qty(v_qty);
   select * into prod from public.products where id = (p->>'product_id')::bigint;
   if prod.id is null then raise exception '제품을 찾을 수 없습니다.'; end if;
+  if v_loc is null or not exists (select 1 from public.locations where id = v_loc and active) then
+    raise exception '보관위치를 찾을 수 없거나 숨긴 위치입니다. 다른 위치를 고르세요.';
+  end if;
   v_lot := public._find_or_create_lot(prod.id, trim(coalesce(p->>'lot_no','')), nullif(p->>'expiry_date','')::date,
              coalesce(nullif(p->>'status',''),'미개봉'), prod.unit, 1, null, p->>'lot_note',
              nullif(p->>'received_date','')::date, me.id);
-  perform public._add_stock(v_lot, (p->>'location_id')::bigint, v_qty);
+  perform public._add_stock(v_lot, v_loc, v_qty);
   insert into public.transactions(user_id, type, product_id, lot_id, to_location_id, qty, note, order_id)
-  values (me.id, '입고', prod.id, v_lot, (p->>'location_id')::bigint, v_qty, coalesce(p->>'note',''), nullif(p->>'order_id','')::bigint);
+  values (me.id, '입고', prod.id, v_lot, v_loc, v_qty, coalesce(p->>'note',''), p_order);
   perform public._refresh_acks(prod.id);
   return v_lot;
+end $$;
+
+-- 입고 (화면·엑셀·실사에서 호출)
+create or replace function public.receive(p jsonb) returns bigint
+language plpgsql security definer set search_path = public as $$
+begin
+  return public._receive_impl(p, null);
 end $$;
 
 -- ---------- 주문 요청 / 발주 RPC -----------------------------------
@@ -698,7 +737,7 @@ language sql immutable as $$ select case when v is null then '-' else trim(trail
 
 create or replace function public.create_order(p jsonb) returns bigint
 language plpgsql security definer set search_path = public as $$
-declare me public.profiles := public._me(); prod public.products; v_id bigint; v_qty numeric := nullif(p->>'qty','')::numeric;
+declare me public.profiles := public._me(); prod public.products; v_id bigint; v_qty numeric := nullif(p->>'qty','')::numeric; v_cat text;
 begin
   perform public._check_qty(v_qty);
   if nullif(p->>'product_id','') is not null then
@@ -711,9 +750,15 @@ begin
     end if;
     select * into prod from public.products where company = trim(p->>'company') and cat_no = trim(p->>'cat_no');
   end if;
+  -- 분류: 지정이 없으면 첫 번째 분류. 없는 분류로 저장되면 나중에 입고(제품 자동 등록)가 막힘
+  v_cat := coalesce(prod.category, nullif(trim(p->>'category'),''));
+  if v_cat is null then select name into v_cat from public.categories where active order by sort_order, name limit 1; end if;
+  if v_cat is null or not exists (select 1 from public.categories where name = v_cat) then
+    raise exception '"%" 분류가 없습니다. 관리 > 분류에서 확인하세요.', coalesce(v_cat, '(없음)');
+  end if;
   insert into public.orders(product_id, category, item_name, company, cat_no, unit, spec, qty, requested_qty, urgency, reason, vendor, note, requested_by)
   values (prod.id,
-          coalesce(prod.category, nullif(p->>'category',''), '시약'),
+          v_cat,
           coalesce(prod.name, trim(p->>'item_name')), coalesce(prod.company, trim(p->>'company')),
           coalesce(prod.cat_no, trim(p->>'cat_no')), coalesce(prod.unit, trim(p->>'unit')),
           coalesce(prod.spec, coalesce(p->>'spec','')), v_qty, v_qty,
@@ -760,7 +805,7 @@ end $$;
 create or replace function public.order_action(p_id bigint, p_action text, p jsonb default '{}') returns void
 language plpgsql security definer set search_path = public as $$
 declare me public.profiles := public._me(); o public.orders; is_admin boolean := me.role = 'admin';
-        v_note text := trim(coalesce(p->>'note','')); changes text[] := '{}'; v_new_by uuid; nm_old text; nm_new text;
+        v_note text := trim(coalesce(p->>'note','')); changes text[] := '{}'; v_new_by uuid; nm_old text; nm_new text; o2 public.orders;
 begin
   select * into o from public.orders where id = p_id for update;
   if o.id is null then raise exception '주문을 찾을 수 없습니다.'; end if;
@@ -799,6 +844,9 @@ begin
       if (p->>'qty')::numeric < o.received_qty then raise exception '이미 입고된 수량(%)보다 작게 할 수 없습니다.', o.received_qty; end if;
       changes := changes || ('수량 ' || public._fmt_num(o.qty) || ' → ' || public._fmt_num((p->>'qty')::numeric));
     end if;
+    if coalesce(trim(p->>'unit'),'') <> '' and trim(p->>'unit') <> o.unit then
+      changes := changes || ('단위 ' || o.unit || ' → ' || trim(p->>'unit'));
+    end if;
     if p ? 'vendor' and coalesce(p->>'vendor','') <> o.vendor then changes := changes || ('구매처 "' || o.vendor || '" → "' || (p->>'vendor') || '"'); end if;
     if p ? 'po_no' and coalesce(p->>'po_no','') <> o.po_no then changes := changes || ('주문번호 "' || o.po_no || '" → "' || (p->>'po_no') || '"'); end if;
     if p ? 'unit_price' and nullif(p->>'unit_price','')::numeric is distinct from o.unit_price then
@@ -822,6 +870,7 @@ begin
     if cardinality(changes) = 0 then raise exception '바뀐 내용이 없습니다.'; end if;
     update public.orders set
       qty = coalesce(nullif(p->>'qty','')::numeric, qty),
+      unit = coalesce(nullif(trim(p->>'unit'),''), unit),
       vendor = case when p ? 'vendor' then coalesce(p->>'vendor','') else vendor end,
       po_no = case when p ? 'po_no' then coalesce(p->>'po_no','') else po_no end,
       unit_price = case when p ? 'unit_price' then nullif(p->>'unit_price','')::numeric else unit_price end,
@@ -830,6 +879,17 @@ begin
       ordered_by = coalesce(v_new_by, ordered_by),
       requested_by = coalesce(nullif(p->>'requested_by','')::uuid, requested_by)
     where id = p_id;
+    -- 수량을 고쳤으면 상태도 다시 맞춤 (입고가 주문 수량에 도달 → 입고완료, 수량을 늘려 남은 것이 생김 → 주문중)
+    select * into o2 from public.orders where id = p_id;
+    if o2.qty <> o.qty then
+      if o.status = '주문중' and o2.received_qty > 0 and o2.received_qty >= o2.qty then
+        update public.orders set status = '입고완료', closed_at = now() where id = p_id;
+        changes := array_append(changes, '상태 주문중 → 입고완료 (입고 수량이 주문 수량에 도달)');
+      elsif o.status = '입고완료' and o2.received_qty < o2.qty then
+        update public.orders set status = '주문중', closed_at = null where id = p_id;
+        changes := array_append(changes, '상태 입고완료 → 주문중 (남은 수량이 생김)');
+      end if;
+    end if;
     perform public._order_event(p_id, '관리자 정정', array_to_string(changes, ' / ') || ' / 사유: ' || v_note);
 
   elsif p_action = 'delete' then
@@ -846,7 +906,7 @@ end $$;
 -- 주문 건 입고 (부분 입고 가능). 미등록 품목이면 제품을 자동 등록
 create or replace function public.receive_order(p_order bigint, p jsonb) returns bigint
 language plpgsql security definer set search_path = public as $$
-declare me public.profiles := public._me(); o public.orders; v_pid bigint; v_lot bigint; v_qty numeric := nullif(p->>'qty','')::numeric;
+declare me public.profiles := public._me(); o public.orders; v_pid bigint; v_lot bigint; v_qty numeric := nullif(p->>'qty','')::numeric; v_unit text;
 begin
   perform public._check_qty(v_qty);
   select * into o from public.orders where id = p_order for update;
@@ -861,8 +921,13 @@ begin
     end if;
     update public.orders set product_id = v_pid where id = p_order;
   end if;
-  v_lot := public.receive(p || jsonb_build_object('product_id', v_pid, 'order_id', p_order,
-             'note', '주문 #' || p_order || case when coalesce(p->>'note','') <> '' then ' / ' || (p->>'note') else '' end));
+  -- 주문 단위와 제품 단위가 다르면 같은 숫자가 서로 다른 단위로 기록되므로 막음 (예: 2 box 주문을 ea 재고 2개로 입고)
+  select unit into v_unit from public.products where id = v_pid;
+  if v_unit is distinct from o.unit then
+    raise exception '주문 단위(%)와 제품 단위(%)가 다릅니다. 관리자가 주문 "정정"에서 단위와 수량을 제품 단위 기준으로 고친 뒤 입고하세요.', o.unit, v_unit;
+  end if;
+  v_lot := public._receive_impl(p || jsonb_build_object('product_id', v_pid,
+             'note', '주문 #' || p_order || case when coalesce(p->>'note','') <> '' then ' / ' || (p->>'note') else '' end), p_order);
   update public.orders set received_qty = received_qty + v_qty,
     status = case when received_qty + v_qty >= qty then '입고완료' else '주문중' end,
     closed_at = case when received_qty + v_qty >= qty then now() else closed_at end,
@@ -953,9 +1018,10 @@ begin
   perform public._check_qty(p_src_qty);
   perform public._check_qty(p_count);
   if coalesce(trim(p_unit),'') = '' then raise exception '소분 단위를 입력하세요.'; end if;
+  if not exists (select 1 from public.locations where id = p_to and active) then raise exception '보관할 위치가 올바르지 않습니다.'; end if;
   select * into src from public.lots where id = p_lot;
   v_child := public._find_or_create_lot(src.product_id, src.lot_no, src.expiry_date, '소분', trim(p_unit),
-               src.factor * p_count / p_src_qty, src.id, '', current_date, me.id);
+               src.factor * p_count / p_src_qty, src.id, '', public._today(), me.id);
   perform public._add_stock(p_lot, p_from, -p_src_qty);
   perform public._add_stock(v_child, p_to, p_count);
   insert into public.transactions(user_id, type, product_id, lot_id, from_location_id, to_location_id, qty, child_lot_id, child_qty, note)
@@ -979,6 +1045,7 @@ begin
   insert into public.transactions(user_id, type, product_id, lot_id, from_location_id, to_location_id, qty, child_lot_id, child_qty, note)
   values (me.id, '상태변경', src.product_id, p_lot, p_location, p_location, p_qty, v_new, p_qty,
           src.status || ' → ' || p_status || case when coalesce(p_note,'') <> '' then ' / ' || p_note else '' end);
+  perform public._refresh_acks(src.product_id);   -- 보류 해제 등으로 부족이 풀리면 확인 기록 정리
   return v_new;
 end $$;
 
@@ -989,6 +1056,7 @@ language plpgsql security definer set search_path = public as $$
 declare me public.profiles := public._me(); cur numeric; v_prod bigint;
 begin
   if p_new_qty is null or p_new_qty < 0 then raise exception '수량은 0 이상이어야 합니다.'; end if;
+  if p_new_qty > 1000000000 then raise exception '수량이 너무 큽니다. 입력값을 확인하세요. (%)', p_new_qty; end if;
   select product_id into v_prod from public.lots where id = p_lot for update;   -- 먼저 잠금
   if v_prod is null then raise exception '재고단위를 찾을 수 없습니다.'; end if;
   select coalesce((select qty from public.stock where lot_id = p_lot and location_id = p_location for update), 0) into cur;
@@ -1086,6 +1154,7 @@ begin
     expiry_date = case when p ? 'expiry_date' then nullif(p->>'expiry_date','')::date else expiry_date end,
     note = coalesce(p->>'note', note)
   where id = old.id;
+  perform public._refresh_acks(old.product_id);   -- 유효기간 수정으로 부족이 풀리면 확인 기록 정리
   select public._diff(to_jsonb(old), to_jsonb(n), '{"lot_no":"Lot","expiry_date":"유효기간","note":"비고"}') into v_detail
     from public.lots n where n.id = old.id;
   select name into v_name from public.products where id = old.product_id;
@@ -1117,13 +1186,17 @@ end $$;
 
 create or replace function public._location_by_path(p_path text) returns bigint
 language plpgsql security definer set search_path = public as $$
-declare part text; cur bigint := null; nxt bigint;
+declare part text; cur bigint := null; nxt bigint; v_active boolean;
 begin
   if coalesce(trim(p_path),'') = '' then return null; end if;
   foreach part in array regexp_split_to_array(p_path, '\s*>\s*') loop
     part := trim(part);
     continue when part = '';
-    select id into nxt from public.locations where parent_id is not distinct from cur and name = part;
+    nxt := null; v_active := null;
+    select id, active into nxt, v_active from public.locations where parent_id is not distinct from cur and name = part;
+    if nxt is not null and not v_active then
+      raise exception '"%" 은(는) 숨긴 보관위치입니다. 관리 > 보관위치에서 되살리거나 다른 위치를 쓰세요.', part;
+    end if;
     if nxt is null then
       insert into public.locations(parent_id, name) values (cur, part) returning id into nxt;
       perform public._audit('보관위치', nxt::text, public.location_path(nxt), '추가', '엑셀 일괄등록으로 자동 생성');
@@ -1188,6 +1261,15 @@ begin
           select 1 from d where id = v_parent) then
         raise exception '자기 자신이나 하위 위치 밑으로 옮길 수 없습니다.';
       end if;
+      -- 숨기기는 삭제와 같은 조건: 재고나 사용 중인 하위 위치가 있으면 안 됨
+      if old.active and (p->>'active')::boolean is false then
+        if exists (select 1 from public.stock where location_id = v_id and qty > 0) then
+          raise exception '재고가 남아 있는 위치는 숨길 수 없습니다. 먼저 이동하세요.';
+        end if;
+        if exists (select 1 from public.locations where parent_id = v_id and active) then
+          raise exception '하위 위치가 있습니다. 하위 위치를 먼저 정리하세요.';
+        end if;
+      end if;
       o := jsonb_build_object('name', old.name, 'parent', coalesce(public.location_path(old.parent_id), '(최상위)'), 'note', old.note, 'active', old.active);
       update public.locations set parent_id = v_parent, name = trim(p->>'name'),
         note = coalesce(p->>'note',''), sort_order = coalesce((p->>'sort_order')::int, sort_order),
@@ -1199,6 +1281,9 @@ begin
       if v_detail is not null then perform public._audit('보관위치', v_id::text, public.location_path(v_id), '수정', v_detail); end if;
     end if;
   exception when unique_violation then
+    if exists (select 1 from public.locations where parent_id is not distinct from v_parent and name = trim(p->>'name') and not active) then
+      raise exception '같은 이름의 숨긴 위치가 있습니다. 새로 만들지 말고 되살려 쓰세요. (관리 > 보관위치에서 "숨김" 표시된 위치를 수정해 사용으로 변경)';
+    end if;
     raise exception '같은 위치 아래에 같은 이름이 이미 있습니다.';
   end;
   return v_id;
@@ -1215,15 +1300,22 @@ begin
   if exists (select 1 from public.locations where parent_id = p_id and active) then
     raise exception '하위 위치가 있습니다. 하위 위치를 먼저 정리하세요.';
   end if;
-  if exists (select 1 from public.transactions where from_location_id = p_id or to_location_id = p_id)
+  -- 한 번이라도 쓰인 위치(입출고·실사 기록, 하위 위치)는 기록 보존을 위해 숨김. 전혀 쓰이지 않은 위치만 완전히 삭제
+  -- (예전에는 '추가' 변경 이력이 있다는 이유로 항상 숨김이 되어, 잘못 만든 위치도 지울 수 없고 같은 이름을 다시 쓸 수 없었음)
+  if not (exists (select 1 from public.transactions where from_location_id = p_id or to_location_id = p_id)
      or exists (select 1 from public.locations where parent_id = p_id)
-     or exists (select 1 from public.audit_log where entity = '보관위치' and entity_id = p_id::text) then
-    update public.locations set active = false where id = p_id;   -- 기록 보존을 위해 숨김 처리
-    perform public._audit('보관위치', p_id::text, v_path, '숨김', '');
-    return 'hidden';
+     or exists (select 1 from public.stocktakes where location_id = p_id or p_id = any(location_ids))
+     or exists (select 1 from public.stocktake_items where location_id = p_id)) then
+    begin
+      delete from public.locations where id = p_id;
+      perform public._audit('보관위치', p_id::text, v_path, '삭제', '사용 기록이 없어 완전히 삭제');
+      return 'deleted';
+    exception when foreign_key_violation then null;   -- 다른 기록이 참조 중이면 아래에서 숨김 처리
+    end;
   end if;
-  delete from public.locations where id = p_id;
-  return 'deleted';
+  update public.locations set active = false where id = p_id;   -- 기록 보존을 위해 숨김 처리
+  perform public._audit('보관위치', p_id::text, v_path, '숨김', '');
+  return 'hidden';
 end $$;
 
 create or replace function public.list_users() returns jsonb
@@ -1238,6 +1330,7 @@ language plpgsql security definer set search_path = public as $$
 declare old public.profiles; v_detail text;
 begin
   perform public._require_admin();
+  perform 1 from public.profiles where role = 'admin' for update;   -- 관리자 변경을 한 번에 하나씩 (동시에 서로 내려 관리자가 0명이 되는 것 방지)
   if p_role not in ('admin','member') then raise exception '잘못된 권한'; end if;
   if p_id = auth.uid() and (not p_active or p_role <> 'admin') then
     raise exception '자기 자신의 관리자 권한이나 사용 상태는 바꿀 수 없습니다. 다른 관리자에게 요청하세요.';
@@ -1260,7 +1353,9 @@ create or replace function public.update_my_name(p_name text) returns void
 language plpgsql security definer set search_path = public as $$
 declare v_old text;
 begin
+  perform public._me();   -- 승인된 사용자만 (승인 대기 계정이 변경 이력을 채우는 것 방지)
   if coalesce(trim(p_name),'') = '' then raise exception '이름을 입력하세요.'; end if;
+  if length(trim(p_name)) > 50 then raise exception '이름은 50자 이내로 입력하세요.'; end if;
   select name into v_old from public.profiles where id = auth.uid();
   update public.profiles set name = trim(p_name) where id = auth.uid();
   if v_old is distinct from trim(p_name) then
@@ -1364,6 +1459,17 @@ language plpgsql security definer set search_path = public as $$
 declare v_old jsonb;
 begin
   perform public._require_admin();
+  if p_key = 'expiry_warn_days' then
+    if (p_value #>> '{}') is null or (p_value #>> '{}') !~ '^[0-9]{1,4}$' then
+      raise exception '유효기간 임박 기준은 1~3650 사이의 정수(일)여야 합니다.';
+    end if;
+    if (p_value #>> '{}')::int < 1 or (p_value #>> '{}')::int > 3650 then
+      raise exception '유효기간 임박 기준은 1~3650 사이의 정수(일)여야 합니다.';
+    end if;
+    p_value := to_jsonb((p_value #>> '{}')::int);
+  else
+    raise exception '알 수 없는 설정 항목입니다: %', p_key;
+  end if;
   select value into v_old from public.settings where key = p_key;
   insert into public.settings(key, value) values (p_key, p_value)
   on conflict (key) do update set value = excluded.value;
@@ -1460,12 +1566,27 @@ language plpgsql security definer set search_path = public as $$
 declare me public.profiles := public._me(); v_loc bigint := (p->>'location_id')::bigint; v_ids bigint[]; v_st bigint;
         it jsonb; v_lot bigint; v_iloc bigint; v_exp numeric; v_cnt numeric; v_delta numeric; cur numeric; v_reason text; v_note text;
         v_result text; n_checked int := 0; n_diff int := 0; n_found int := 0; n_out int := 0; n_adj int := 0; v_tag text;
+        v_key text := nullif(trim(coalesce(p->>'client_key','')), '');
 begin
   if v_loc is null or not exists (select 1 from public.locations where id = v_loc) then raise exception '실사할 위치를 고르세요.'; end if;
+  -- 같은 실사가 이미 반영됨(버튼 연타·재전송): 다시 적용하지 않고 이전 결과를 돌려줌
+  if v_key is not null then
+    select id into v_st from public.stocktakes where client_key = v_key;
+    if v_st is not null then
+      return (select jsonb_build_object('id', s.id, 'checked', s.checked, 'diffs', s.diffs, 'found', s.found, 'duplicate', true)
+              from public.stocktakes s where s.id = v_st);
+    end if;
+  end if;
+  if exists (select 1 from jsonb_array_elements(coalesce(p->'items','[]')) x where nullif(x->>'expected','') is null) then
+    raise exception '장부 수량이 빠진 항목이 있습니다. 실사를 새로 시작해 주세요.';
+  end if;
+  if exists (select 1 from jsonb_array_elements(coalesce(p->'items','[]')) x group by x->>'lot_id', x->>'location_id' having count(*) > 1) then
+    raise exception '같은 재고(Lot·위치)가 두 번 들어 있습니다. 실사를 새로 시작해 주세요.';
+  end if;
   select array_agg(x) into v_ids from public._loc_descendants(v_loc) x;
   -- 요약(확인·차이·발견 수)은 입력으로 미리 계산해 한 번에 기록 (이후 수정 불가)
-  insert into public.stocktakes(location_id, location_ids, user_id, note, checked, diffs, found)
-  values (v_loc, v_ids, me.id, coalesce(p->>'note',''),
+  insert into public.stocktakes(location_id, location_ids, user_id, client_key, note, checked, diffs, found)
+  values (v_loc, v_ids, me.id, v_key, coalesce(p->>'note',''),
           jsonb_array_length(coalesce(p->'items','[]')),
           (select count(*) from jsonb_array_elements(coalesce(p->'items','[]')) x where (x->>'counted')::numeric <> (x->>'expected')::numeric),
           jsonb_array_length(coalesce(p->'found','[]')))
@@ -1537,7 +1658,7 @@ begin
     order by s.id desc, (i.delta = 0), i.id)
     from public.stocktakes s join public.stocktake_items i on i.stocktake_id = s.id
       left join public.lots l on l.id = i.lot_id left join public.products pr on pr.id = l.product_id
-    where p_from is null or s.created_at >= p_from), '[]');
+    where p_from is null or s.created_at >= public._day_start(p_from)), '[]');
 end $$;
 
 create or replace function public.get_stocktake(p_id bigint) returns jsonb
@@ -1672,7 +1793,7 @@ begin
                'user_name', (select name from public.profiles where id = a.user_id)) as x
       from public.audit_log a
       where (p_entity is null or a.entity = p_entity) and (p_entity_id is null or a.entity_id = p_entity_id)
-        and (p_from is null or a.created_at >= p_from) and (p_to is null or a.created_at < p_to + 1)
+        and (p_from is null or a.created_at >= public._day_start(p_from)) and (p_to is null or a.created_at < public._day_start(p_to + 1))
       order by a.id desc
       limit greatest(1, least(coalesce(p_limit, 500), 1000000))
     ) q), '[]');

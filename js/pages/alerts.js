@@ -26,12 +26,18 @@ export async function render(root) {
       <div id="a-body" class="muted">불러오는 중…</div>
     </section>`;
 
-  let alerts = [];
-  const load = async () => { alerts = await refreshAlertBadge(); draw(); };
+  let alerts = [], failed = false;
+  const load = async () => { const r = await refreshAlertBadge(); failed = r === null; alerts = r || []; draw(); };
 
   const draw = () => {
-    const body = $('#a-body');
-    if (!body) return; // 다른 화면으로 이동한 뒤 늦게 도착한 갱신
+    const body = $('#a-body', root);
+    if (!root.isConnected || !body) return; // 다른 화면으로 이동한 뒤 늦게 도착한 갱신
+    if (failed) {   // 불러오지 못한 것을 "경고 없음"으로 보이지 않게
+      body.innerHTML = '<p class="form-error">경고를 불러오지 못했습니다. 통신 상태를 확인하고 <a href="javascript:void 0" id="a-retry">다시 시도</a>하세요.</p>';
+      body.classList.remove('muted');
+      $('#a-retry', body).onclick = () => { body.textContent = '불러오는 중…'; load(); };
+      return;
+    }
     const html = Object.entries(KINDS).map(([kind, k]) => {
       const all = alerts.filter((a) => a.kind === kind);
       const list = all.filter((a) => !state.unackedOnly || !a.ack);

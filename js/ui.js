@@ -79,7 +79,14 @@ export function toast(msg, type = 'ok') {
 
 // ---------- 모달 ----------
 // body: HTML 문자열 (form 요소 포함), onSubmit(form, data) 이 값을 반환하면 닫힘. 예외시 메시지 표시.
+// - 저장(onSubmit) 중에는 취소·✕·Esc 로 닫히지 않음: 닫히면 "취소"로 처리되는데 서버에는 반영되어 같은 작업을 또 하게 됨
+// - 같은 창(제목·내용 동일)이 이미 떠 있으면 또 띄우지 않음: 버튼을 연달아 눌러 창이 겹치는 것 방지
+// - 화면(메뉴)이 바뀌면 closeModals() 로 모두 닫음: 뒤로 가기 등으로 창만 남는 것 방지
+const openModals = new Set();
+export function closeModals() { for (const m of [...openModals]) m.leave(); }
 export function modal({ title, body, submitLabel = '확인', cancelLabel = '취소', onSubmit, onOpen, wide = false, danger = false }) {
+  const sig = `${title}\u0000${body}`;
+  for (const m of openModals) if (m.sig === sig) return Promise.resolve(undefined);
   return new Promise((resolve) => {
     const dlg = document.createElement('dialog');
     dlg.className = 'modal' + (wide ? ' wide' : '');
@@ -96,27 +103,38 @@ export function modal({ title, body, submitLabel = '확인', cancelLabel = '취�
     document.body.append(dlg);
     const form = $('form', dlg);
     const errEl = $('.form-error', dlg);
-    let result, finished = false;
+    let result, finished = false, busy = false, left = false;
+    const entry = { sig, leave: () => { left = true; if (!busy) dlg.close(); } };   // 저장 중이면 끝난 뒤 닫음
+    openModals.add(entry);
     // 'close' 이벤트가 늦거나 오지 않는 환경(백그라운드 탭 등)에서도 확실히 끝나도록 직접 정리
-    const finish = () => { if (finished) return; finished = true; dlg.dispatchEvent(new Event('modal-done')); dlg.remove(); resolve(result); };
+    const finish = () => { if (finished) return; finished = true; openModals.delete(entry); dlg.dispatchEvent(new Event('modal-done')); dlg.remove(); resolve(result); };
     const nativeClose = dlg.close.bind(dlg);
     dlg.close = () => { if (dlg.open) nativeClose(); finish(); };   // 다른 코드가 dlg.close() 를 불러도 정리되도록
     const close = (v) => { result = v; dlg.close(); };
-    dlg.addEventListener('close', finish);   // Esc 키 등 브라우저가 닫는 경우
-    $$('[data-close]', dlg).forEach((b) => b.addEventListener('click', () => close(undefined)));
+    const closeBtns = $$('[data-close]', dlg);
+    dlg.addEventListener('cancel', (e) => { if (busy) e.preventDefault(); });   // 저장 중 Esc 무시
+    dlg.addEventListener('close', () => {   // Esc 키 등 브라우저가 닫는 경우
+      if (busy && !finished) { try { dlg.showModal(); } catch { /* 이미 열려 있음 */ } return; }
+      finish();
+    });
+    closeBtns.forEach((b) => b.addEventListener('click', () => { if (!busy) close(undefined); }));
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
+      if (busy) return;
       if (!onSubmit) return close(true);
+      if (!form.checkValidity()) { form.reportValidity(); return; }
       const btn = $('button[type=submit]', form);
-      btn.disabled = true; errEl.hidden = true;
+      busy = true; btn.disabled = true; closeBtns.forEach((b) => { b.disabled = true; }); errEl.hidden = true;
+      let done = false, r;
       try {
-        if (!form.checkValidity()) { form.reportValidity(); return; }
         const data = Object.fromEntries(new FormData(form).entries());
-        const r = await onSubmit(form, data);
-        if (r !== false) close(r ?? true);
+        r = await onSubmit(form, data);
+        done = r !== false;
       } catch (err) {
         errEl.textContent = err.message; errEl.hidden = false;
-      } finally { btn.disabled = false; }
+        if (left) toast(err.message, 'error');   // 화면이 바뀌어 창을 닫을 것이므로 오류는 알림으로 남김
+      } finally { busy = false; btn.disabled = false; closeBtns.forEach((b) => { b.disabled = false; }); }
+      if (done) close(r ?? true); else if (left) close(undefined);
     });
     dlg.showModal();
     onOpen?.(dlg);
@@ -127,6 +145,12 @@ export function modal({ title, body, submitLabel = '확인', cancelLabel = '취�
 
 export async function confirmBox(title, message, { danger = false, label = '확인' } = {}) {
   return !!(await modal({ title, body: `<p>${message}</p>`, submitLabel: label, danger, onSubmit: () => true }));
+}
+// 수량 칸에 바코드가 찍히거나 자릿수를 잘못 넣은 경우를 걸러내기 위한 확인 (막지는 않음)
+export const LARGE_QTY = 100000;
+export async function confirmLargeQty(qty, unit = '') {
+  if (!(Number(qty) >= LARGE_QTY)) return true;
+  return confirmBox('수량 확인', `수량이 <b>${fmtQty(qty)} ${esc(unit)}</b> 입니다. 매우 큰 값인데 맞습니까?<br><span class="muted small">수량 칸에 바코드가 찍혔거나 자릿수가 잘못 들어갔을 수 있습니다.</span>`, { label: '맞습니다' });
 }
 
 // ---------- 보관위치 ----------
@@ -226,7 +250,7 @@ export async function refreshAlertBadge() {
       const ob = $('#order-badge'); if (ob) { ob.textContent = n; ob.hidden = n === 0; }
     }).catch(() => {});
     return alerts;
-  } catch { return []; }
+  } catch (err) { console.error(err); return null; }   // null = 불러오지 못함 ("경고 없음"과 구분해서 표시)
 }
 
 export function debounce(fn, ms = 200) {

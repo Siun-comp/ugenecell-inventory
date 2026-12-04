@@ -28,9 +28,10 @@ export async function render(root) {
     </section>`;
 
   let rows = [];
-  const load = async () => { rows = await store.api.rpc('list_products'); draw(); };
+  const load = async () => { const r = await store.api.rpc('list_products'); if (!root.isConnected) return; rows = r; draw(); };   // 다른 화면으로 이동했으면 그리지 않음
   const isLow = isLowStock;
   const draw = () => {
+    if (!root.isConnected) return;
     const q = state.q.trim().toLowerCase();
     const list = rows.filter((p) => (state.inactive || p.active) && matchCategory(state.category, p.category, p.subcategory) &&
       (!state.low || isLow(p)) &&
