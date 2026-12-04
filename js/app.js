@@ -77,6 +77,7 @@ function renderLogin(mode = 'login', msg = '') {
         ? '이미 계정이 있나요? <a href="javascript:void 0" data-m="login">로그인</a>'
         : '처음 사용하나요? <a href="javascript:void 0" data-m="signup">가입 신청</a>'}</p>
       ${mode === 'login' ? '<p class="muted small center">비밀번호를 잊었으면 관리자에게 <b>임시 비밀번호</b>를 요청하세요.</p>' : ''}
+      <p class="small center"><a href="guide.html" target="_blank" rel="noopener">사용 방법 보기</a></p>
       ${isDemo ? '<div class="demo-accounts"><b>체험 계정</b><br>admin@demo.lab / demo1234 (관리자)<br>user@demo.lab / demo1234 (일반)</div>' : ''}
     </div>`);
   bindDemoReset();
@@ -185,6 +186,7 @@ function renderShell() {
           <button class="icon-btn side-close" id="side-close" aria-label="메뉴 닫기">${icon('close', 20)}</button>
         </div>
         <nav id="nav">${nav}</nav>
+        <a class="side-help" href="guide.html" target="_blank" rel="noopener">${icon('help', 18)}<span>사용 방법</span></a>
         <div class="side-foot">
           <button class="me" id="me-btn" title="내 정보 (이름·비밀번호 변경)">
             <span class="avatar">${initial}</span>
