@@ -45,7 +45,7 @@ export async function openOrderRequest(preset = {}) {
         <label>규격/용량<input name="spec" placeholder="예: 500 µL, 100 rxn"></label>
       </div>
       <div class="grid2">
-        <label>수량 * <span class="muted" id="ord-unit">${product ? `(${esc(product.unit)})` : ''}</span><input name="qty" type="number" step="any" min="0" required value="${suggested}" inputmode="decimal"></label>
+        <label><span>수량 * <small class="muted" id="ord-unit">${product ? `(${esc(product.unit)})` : ''}</small></span><input name="qty" type="number" step="any" min="0" required value="${suggested}" inputmode="decimal"></label>
         <label>긴급도<select name="urgency"><option>보통</option><option ${preset.urgent ? 'selected' : ''}>긴급</option></select></label>
       </div>
       <label>요청 사유<input name="reason" maxlength="200" value="${esc(preset.reason || '')}" placeholder="예: 재고 부족, 신규 실험"></label>

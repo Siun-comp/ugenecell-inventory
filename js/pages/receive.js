@@ -53,7 +53,7 @@ export async function render(root) {
             <label>Lot<input name="lot_no" placeholder="없으면 비워두기"></label>
             <label>유효기간<input name="expiry_date" type="date"></label>
             <label>보관위치 *<select name="location_id">${locationOptions(lastLoc, { blank: '선택하세요' })}</select></label>
-            <label>수량 * <span id="unit-label" class="muted"></span><input name="qty" type="number" step="any" min="0" inputmode="decimal"></label>
+            <label><span>수량 * <small id="unit-label" class="muted"></small></span><input name="qty" type="number" step="any" min="0" inputmode="decimal"></label>
             <label>관리상태<select name="status">${options(STATUSES, '미개봉')}</select></label>
             <label>입고일<input name="received_date" type="date" value="${today()}"></label>
           </div>
