@@ -1,5 +1,5 @@
 // 재고 작업 대화상자 (출고/이동/소분/상태변경/실사/폐기) 및 제품 등록/수정
-import { store, refreshPurposes, esc, fmtQty, modal, toast, locationOptions, locationPath, options, categorySelects, bindCategorySelects, STATUSES, statusBadge, fmtDate, daysUntil, debounce, expiryBadge } from './ui.js';
+import { store, refreshPurposes, esc, fmtQty, modal, toast, locationOptions, locationPath, options, categorySelects, bindCategorySelects, STATUSES, statusBadge, fmtDate, daysUntil, debounce, expiryBadge, confirmNotCounting } from './ui.js';
 import { icon } from './icons.js';
 import { attachProductPicker } from './picker.js';
 import { suggestFromBarcode, sourceNote } from './lookup.js';
@@ -43,14 +43,14 @@ export const ACTIONS = {
   consume: { label: '출고(사용)', run: async (r) => modal({
     title: '출고(사용)', submitLabel: '출고',
     body: rowSummary(r) + await fefoWarning(r) + qtyField(r, '사용 수량') + purposeField + noteField,
-    onSubmit: async (f, d) => { await api().rpc('consume', { p_lot: r.lot_id, p_location: r.location_id, p_qty: Number(d.qty), p_note: d.note, p_type: '출고', p_purpose: d.purpose }); refreshPurposes(); },
+    onSubmit: async (f, d) => { if (!(await confirmNotCounting([r.location_id]))) return false; await api().rpc('consume', { p_lot: r.lot_id, p_location: r.location_id, p_qty: Number(d.qty), p_note: d.note, p_type: '출고', p_purpose: d.purpose }); refreshPurposes(); },
   }) },
   move: { label: '위치 이동', run: (r, toId) => modal({
     title: '위치 이동', submitLabel: '이동',
     body: rowSummary(r) + `
       <label>이동할 위치<select name="to" required>${locationOptions(toId, { blank: '선택하세요' })}</select></label>
       ${qtyField(r, '이동 수량', r.qty)}${noteField}`,
-    onSubmit: (f, d) => api().rpc('move_stock', { p_lot: r.lot_id, p_from: r.location_id, p_to: Number(d.to), p_qty: Number(d.qty), p_note: d.note }),
+    onSubmit: async (f, d) => (await confirmNotCounting([r.location_id, d.to])) ? api().rpc('move_stock', { p_lot: r.lot_id, p_from: r.location_id, p_to: Number(d.to), p_qty: Number(d.qty), p_note: d.note }) : false,
   }) },
   aliquot: { label: '소분', run: (r, toId) => modal({
     title: '소분', submitLabel: '소분',
@@ -62,8 +62,8 @@ export const ACTIONS = {
         <label>나눈 개수<input name="count" type="number" step="any" min="0" required inputmode="decimal"></label>
         <label>소분 단위<input name="unit" required value="tube" list="unit-list"></label>
       </div>${noteField}`,
-    onSubmit: (f, d) => api().rpc('aliquot', { p_lot: r.lot_id, p_from: r.location_id, p_src_qty: Number(d.qty), p_to: Number(d.to),
-      p_count: Number(d.count), p_unit: d.unit, p_note: d.note }),
+    onSubmit: async (f, d) => (await confirmNotCounting([r.location_id, d.to])) ? api().rpc('aliquot', { p_lot: r.lot_id, p_from: r.location_id, p_src_qty: Number(d.qty), p_to: Number(d.to),
+      p_count: Number(d.count), p_unit: d.unit, p_note: d.note }) : false,
   }) },
   status: { label: '관리상태 변경', run: (r) => modal({
     title: '관리상태 변경', submitLabel: '변경',
@@ -73,19 +73,19 @@ export const ACTIONS = {
         <label>새 상태<select name="status" required>${options(STATUSES.filter((s) => s !== r.status), '', '선택하세요')}</select></label>
         ${qtyField(r, '대상 수량', r.qty)}
       </div>${noteField}`,
-    onSubmit: (f, d) => api().rpc('change_status', { p_lot: r.lot_id, p_location: r.location_id, p_qty: Number(d.qty), p_status: d.status, p_note: d.note }),
+    onSubmit: async (f, d) => (await confirmNotCounting([r.location_id])) ? api().rpc('change_status', { p_lot: r.lot_id, p_location: r.location_id, p_qty: Number(d.qty), p_status: d.status, p_note: d.note }) : false,
   }) },
   adjust: { label: '실사 조정', run: (r) => modal({
     title: '실사 조정 (실제 수량 입력)', submitLabel: '저장',
     body: rowSummary(r) + `
       <label>실제 수량 (${esc(r.unit)})<input name="qty" type="number" step="any" min="0" required value="${r.qty}" inputmode="decimal"></label>
       <label>사유<input name="note" maxlength="200" placeholder="재고 실사, 파손 등"></label>`,
-    onSubmit: (f, d) => api().rpc('adjust_stock', { p_lot: r.lot_id, p_location: r.location_id, p_new_qty: Number(d.qty), p_note: d.note }),
+    onSubmit: async (f, d) => (await confirmNotCounting([r.location_id])) ? api().rpc('adjust_stock', { p_lot: r.lot_id, p_location: r.location_id, p_new_qty: Number(d.qty), p_note: d.note }) : false,
   }) },
   discard: { label: '폐기', run: (r) => modal({
     title: '폐기', submitLabel: '폐기', danger: true,
     body: rowSummary(r) + qtyField(r, '폐기 수량', r.qty) + `<label>사유<input name="note" maxlength="200" placeholder="유효기간 만료, 오염 등"></label>`,
-    onSubmit: (f, d) => api().rpc('consume', { p_lot: r.lot_id, p_location: r.location_id, p_qty: Number(d.qty), p_note: d.note, p_type: '폐기' }),
+    onSubmit: async (f, d) => (await confirmNotCounting([r.location_id])) ? api().rpc('consume', { p_lot: r.lot_id, p_location: r.location_id, p_qty: Number(d.qty), p_note: d.note, p_type: '폐기' }) : false,
   }) },
   trace: { label: 'Lot 추적', run: (r) => { location.hash = `#/history?lot=${r.lot_id}`; return Promise.resolve(undefined); } },
   again: { label: '다시 입고', run: (r) => { location.hash = `#/receive?product=${r.product_id}&loc=${r.location_id}`; return Promise.resolve(undefined); } },
@@ -181,6 +181,9 @@ export async function openFefoIssue(preset = {}) {
     },
     onSubmit: async (f, d) => {
       if (!product) throw new Error('목록에서 제품을 선택하세요.');
+      // 차감될 위치(미리보기 기준). 미리보기가 없으면 지정 위치
+      const locs = plan?.allocations?.filter((a) => !(Number(a.take) >= 0) || Number(a.take) > 0).map((a) => a.location_id) ?? [];
+      if (!(await confirmNotCounting(locs.length ? locs : [d.location]))) return false;
       const out = await api().rpc('issue_fefo', { p_product: product.id, p_qty: Number(d.qty), p_unit: d.unit,
         p_location: d.location ? Number(d.location) : null, p_note: d.note, p_purpose: d.purpose });
       refreshPurposes();

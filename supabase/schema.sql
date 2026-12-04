@@ -150,6 +150,16 @@ alter table public.stocktakes add column if not exists client_key text;
 create unique index if not exists stocktakes_client_key on public.stocktakes(client_key) where client_key is not null;
 alter table public.stocktakes      enable row level security;
 alter table public.stocktake_items enable row level security;
+-- 진행 중인 실사 (입출고 화면의 '실사 중' 안내용. 막지는 않음). 4시간 동안 소식이 없으면 끝난 것으로 봄
+create table if not exists public.stocktake_sessions (
+  client_key    text primary key,
+  location_id   bigint not null references public.locations(id),
+  location_ids  bigint[] not null,
+  user_id       uuid references public.profiles(id),
+  started_at    timestamptz not null default now(),
+  touched_at    timestamptz not null default now()
+);
+alter table public.stocktake_sessions enable row level security;
 
 create table if not exists public.stock (
   lot_id      bigint not null references public.lots(id),
@@ -946,6 +956,8 @@ begin
         'requester', (select name from public.profiles where id = o.requested_by),
         'orderer', (select name from public.profiles where id = o.ordered_by),
         'stock_total', case when o.product_id is not null then public._product_total(o.product_id) end,
+        'stock_available', case when o.product_id is not null then public._product_available(o.product_id) end,
+        'incoming', case when o.product_id is not null then public._product_incoming(o.product_id) end,
         'min_stock', (select min_stock from public.products where id = o.product_id))
       order by case o.status when '요청' then 0 when '주문중' then 1 else 2 end,
                case o.urgency when '긴급' then 0 else 1 end, o.requested_at desc)
@@ -1570,7 +1582,7 @@ language plpgsql security definer set search_path = public as $$
 declare me public.profiles := public._me(); v_loc bigint := (p->>'location_id')::bigint; v_ids bigint[]; v_st bigint;
         it jsonb; v_lot bigint; v_iloc bigint; v_exp numeric; v_cnt numeric; v_delta numeric; cur numeric; v_reason text; v_note text;
         v_result text; n_checked int := 0; n_diff int := 0; n_found int := 0; n_out int := 0; n_adj int := 0; v_tag text;
-        v_key text := nullif(trim(coalesce(p->>'client_key','')), '');
+        v_key text := nullif(trim(coalesce(p->>'client_key','')), ''); v_conf jsonb;
 begin
   if v_loc is null or not exists (select 1 from public.locations where id = v_loc) then raise exception '실사할 위치를 고르세요.'; end if;
   -- 같은 실사가 이미 반영됨(버튼 연타·재전송): 다시 적용하지 않고 이전 결과를 돌려줌
@@ -1588,6 +1600,19 @@ begin
     raise exception '같은 재고(Lot·위치)가 두 번 들어 있습니다. 실사를 새로 시작해 주세요.';
   end if;
   select array_agg(x) into v_ids from public._loc_descendants(v_loc) x;
+  if exists (select 1 from jsonb_array_elements(coalesce(p->'items','[]')) x where not ((x->>'location_id')::bigint = any(v_ids))) then
+    raise exception '실사 범위 밖의 위치가 포함되어 있습니다.';
+  end if;
+  -- 실사 시작 뒤 입출고가 있었던 줄: 셀 때 본 수량이 출고 전인지 후인지 알 수 없어 차이를 잘못 반영할 수 있음
+  -- (예: 장부 10, 도중 2개 출고, 남은 8개를 세면 2개가 또 빠짐). 반영하지 않고 그 줄만 다시 세도록 돌려보냄
+  perform 1 from public.lots where id in (select (x->>'lot_id')::bigint from jsonb_array_elements(coalesce(p->'items','[]')) x) order by id for update;
+  select coalesce(jsonb_agg(jsonb_build_object('lot_id', c.lot_id, 'location_id', c.location_id, 'current', c.cur)), '[]') into v_conf
+  from (select (x->>'lot_id')::bigint lot_id, (x->>'location_id')::bigint location_id, (x->>'expected')::numeric exp,
+               coalesce((select s.qty from public.stock s where s.lot_id = (x->>'lot_id')::bigint and s.location_id = (x->>'location_id')::bigint), 0) cur
+        from jsonb_array_elements(coalesce(p->'items','[]')) x) c
+  where c.cur <> c.exp;
+  if jsonb_array_length(v_conf) > 0 then return jsonb_build_object('conflicts', v_conf); end if;
+  delete from public.stocktake_sessions where client_key = v_key;
   -- 요약(확인·차이·발견 수)은 입력으로 미리 계산해 한 번에 기록 (이후 수정 불가)
   insert into public.stocktakes(location_id, location_ids, user_id, client_key, note, checked, diffs, found)
   values (v_loc, v_ids, me.id, v_key, coalesce(p->>'note',''),
@@ -1636,6 +1661,41 @@ begin
   end loop;
 
   return jsonb_build_object('id', v_st, 'checked', n_checked, 'diffs', n_diff, 'found', n_found, 'consumed', n_out, 'adjusted', n_adj);
+end $$;
+
+-- 실사 시작·계속(화면을 열 때마다 시각 갱신) / 버리기
+create or replace function public.begin_stocktake(p_location bigint, p_key text) returns void
+language plpgsql security definer set search_path = public as $$
+declare me public.profiles := public._me(); v_ids bigint[];
+begin
+  if nullif(trim(coalesce(p_key,'')),'') is null then return; end if;
+  if not exists (select 1 from public.locations where id = p_location) then raise exception '실사할 위치를 고르세요.'; end if;
+  if exists (select 1 from public.stocktakes where client_key = p_key) then return; end if;   -- 이미 반영된 실사
+  select array_agg(x) into v_ids from public._loc_descendants(p_location) x;
+  delete from public.stocktake_sessions where touched_at < now() - interval '1 day';
+  insert into public.stocktake_sessions(client_key, location_id, location_ids, user_id)
+  values (p_key, p_location, v_ids, me.id)
+  on conflict (client_key) do update set touched_at = now(), location_ids = excluded.location_ids
+    where public.stocktake_sessions.user_id = me.id;
+end $$;
+
+create or replace function public.end_stocktake(p_key text) returns void
+language plpgsql security definer set search_path = public as $$
+declare me public.profiles := public._me();
+begin
+  delete from public.stocktake_sessions where client_key = p_key and user_id = me.id;
+end $$;
+
+-- 주어진 위치(들)에서 다른 사람이 진행 중인 실사 (최근 4시간 안에 화면을 연 것만)
+create or replace function public.active_stocktakes(p_locations jsonb) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare me public.profiles := public._me();
+begin
+  return coalesce((select jsonb_agg(jsonb_build_object('location', public.location_path(s.location_id), 'started_at', s.started_at,
+                     'user_name', (select name from public.profiles where id = s.user_id)) order by s.started_at)
+    from public.stocktake_sessions s
+    where s.touched_at > now() - interval '4 hours' and s.user_id is distinct from me.id
+      and s.location_ids && array(select x::bigint from jsonb_array_elements_text(coalesce(p_locations, '[]')) x)), '[]');
 end $$;
 
 create or replace function public.list_stocktakes(p_limit int default 100) returns jsonb
@@ -1829,7 +1889,7 @@ declare f regprocedure;
     'adjust_stock','fefo_plan','issue_fefo','update_lot','search_lots','lot_trace','import_rows',
     -- 기록·경고·실사
     'list_transactions','list_audit','get_alerts','ack_alert','unack_alert','ledger_check',
-    'submit_stocktake','list_stocktakes','get_stocktake','list_stocktake_items',
+    'submit_stocktake','begin_stocktake','end_stocktake','active_stocktakes','list_stocktakes','get_stocktake','list_stocktake_items',
     -- 주문
     'create_order','place_orders','order_action','receive_order','list_orders','get_order',
     -- 관리자 (함수 안에서 관리자 검사)

@@ -1,5 +1,5 @@
 // 입고: 제품 검색(초성) · 새 제품 빠른 등록 · 바코드 · 다시 입고
-import { store, stockText, esc, $, fmtQty, fmtDateTime, today, options, STATUSES, categorySelects, bindCategorySelects, catTag, locationOptions, toast, refreshAlertBadge, confirmLargeQty } from '../ui.js';
+import { store, stockText, esc, $, fmtQty, fmtDateTime, today, options, STATUSES, categorySelects, bindCategorySelects, catTag, locationOptions, toast, refreshAlertBadge, confirmLargeQty, confirmNotCounting } from '../ui.js';
 import { scanButton, attachScan } from '../scanner.js';
 import { attachProductPicker } from '../picker.js';
 import { suggestFromBarcode, sourceNote } from '../lookup.js';
@@ -205,6 +205,7 @@ export async function render(root) {
       btn.disabled = true;
       let p = picker.get();
       if (!(await confirmLargeQty(qty, mode === 'new' ? f.n_unit.value.trim() : p?.unit))) return;
+      if (!(await confirmNotCounting([f.location_id.value]))) return;
       if (mode === 'new') {
         const name = f.n_name.value.trim(), unit = f.n_unit.value.trim(), company = f.n_company.value.trim();
         let cat = f.n_cat_no.value.trim();

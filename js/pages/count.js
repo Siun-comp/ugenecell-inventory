@@ -15,7 +15,11 @@ const draftKey = () => `stocktake-draft:${store.me?.id || ''}`;
 const newKey = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`);
 const loadDraft = () => { try { return JSON.parse(localStorage.getItem(draftKey()) || 'null'); } catch { return null; } };
 const saveDraft = (d) => { try { localStorage.setItem(draftKey(), JSON.stringify(d)); } catch { /* 저장 불가 시 무시 */ } };
-const clearDraft = () => { try { localStorage.removeItem(draftKey()); } catch { /* */ } };
+const clearDraft = () => {
+  const d = loadDraft();
+  try { localStorage.removeItem(draftKey()); } catch { /* */ }
+  if (d?.key) store.api.rpc('end_stocktake', { p_key: d.key }).catch(() => {});   // '실사 중' 안내 끝내기
+};
 
 function ago(date) {
   if (!date) return '<span class="muted">실사 기록 없음</span>';
@@ -82,6 +86,7 @@ async function start(root, draft) {
           cat_no: s.cat_no, category: s.category, subcategory: s.subcategory, lot_no: s.lot_no, expiry_date: s.expiry_date, status: s.status,
           gtin: s.gtin, parent_lot_id: s.parent_lot_id }));
       const d = { location_id: locId, started_at: new Date().toISOString(), key: newKey(), rows, marks: {}, found: [], note: '' };
+      if (draft) clearDraft();   // 버린 이전 실사의 '실사 중' 안내도 끝냄
       saveDraft(d);
       location.hash = '#/count?resume';
       return;
@@ -94,6 +99,9 @@ async function start(root, draft) {
 // ---------- 확인 화면 ----------
 function counting(root, d) {
   root.onclick = null;
+  if (!d.key) { d.key = newKey(); saveDraft(d); }
+  // 다른 사람의 입출고 화면에 '실사 중' 안내가 뜨도록 서버에 알림 (막지는 않음, 실패해도 실사는 계속)
+  store.api.rpc('begin_stocktake', { p_location: d.location_id, p_key: d.key }).catch(() => {});
   const state = { q: '', filter: 'all' };
   const total = d.rows.length;
   root.innerHTML = `
@@ -139,7 +147,7 @@ function counting(root, d) {
         <div class="muted small">Lot ${esc(r.lot_no || '-')}${r.parent_lot_id ? ' (소분)' : ''} · ${expiryBadge(r.expiry_date)} · ${esc(r.company)} · ${esc(r.cat_no)}</div>
       </div>
       <div class="ci-qty">
-        <div class="ci-expected"><span class="muted small">장부</span> <b>${fmtQty(r.expected)}</b> ${esc(r.unit)}</div>
+        <div class="ci-expected">${r.recount && status(r) === 'todo' ? '<span class="badge orange">다시 세기</span> ' : ''}<span class="muted small">장부</span> <b>${fmtQty(r.expected)}</b> ${esc(r.unit)}</div>
         <div class="ci-input">
           <button class="btn sm ${st === 'ok' ? 'primary' : ''}" data-ok>${icon('check', 14)} 맞음</button>
           <input type="number" step="any" min="0" inputmode="decimal" data-f="counted" placeholder="실제" value="${m.counted ?? ''}" aria-label="실제 수량">
@@ -266,7 +274,7 @@ async function review(root, d, status) {
       ${diffs.length ? `<h4>차이 반영 내역</h4><ul class="list small">${diffs.map((r) => { const m = d.marks[keyOf(r)]; const delta = Number(m.counted) - r.expected; return `
         <li><b>${esc(r.name)}</b> Lot ${esc(r.lot_no || '-')} · ${esc(locationPath(r.location_id))}<br>
         장부 ${fmtQty(r.expected)} → 실제 ${fmtQty(m.counted)} ${esc(r.unit)} (<b class="${delta < 0 ? 'low' : ''}">${delta > 0 ? '+' : ''}${fmtQty(delta)}</b>) · ${esc(m.reason)} → ${esc(REASON_HINT[m.reason])}${m.note ? ` · ${esc(m.note)}` : ''}</li>`; }).join('')}</ul>` : ''}
-      <p class="hint">반영은 <b>셀 때 본 차이만큼</b> 현재 수량에 적용됩니다. 실사 도중 다른 사람이 출고한 내역은 그대로 유지됩니다.</p>
+      <p class="hint">반영은 <b>셀 때 본 차이만큼</b> 현재 수량에 적용됩니다. 실사를 시작한 뒤 입출고가 있었던 항목은 반영하지 않고 다시 세도록 안내합니다.</p>
       <label>실사 메모<input name="note" maxlength="200" placeholder="예: 12월 정기 실사" value="${esc(d.note || '')}"></label>`,
     onSubmit: (f, v) => store.api.rpc('submit_stocktake', { p: {
       location_id: d.location_id, note: v.note, client_key: d.key,
@@ -275,6 +283,20 @@ async function review(root, d, status) {
     } }),
   });
   if (!res) return;
+  if (res.conflicts) {
+    // 실사 시작 뒤 입출고가 있었던 줄: 장부 수량을 지금 값으로 바꾸고 그 줄만 다시 세게 함 (아무것도 반영되지 않았음)
+    for (const c of res.conflicts) {
+      const r = d.rows.find((x) => x.lot_id === Number(c.lot_id) && x.location_id === Number(c.location_id));
+      if (!r) continue;
+      r.expected = Number(c.current); r.recount = true;
+      delete d.marks[keyOf(r)];
+    }
+    saveDraft(d);
+    await confirmBox('다시 세어 주세요',
+      `실사를 시작한 뒤 <b>${res.conflicts.length}건</b>에 입출고가 있었습니다. 센 수량이 그 전인지 후인지 알 수 없어 <b>아무것도 반영하지 않았습니다.</b><br>
+      해당 항목의 장부 수량을 지금 값으로 바꿨으니, <b>"다시 세기"</b> 표시된 항목만 다시 확인한 뒤 반영하세요.`, { label: '확인' });
+    return counting(root, d);
+  }
   clearDraft();
   refreshAlertBadge();
   toast(`실사 #${res.id} 반영 완료 — 확인 ${res.checked}건, 차이 ${res.diffs}건${res.found ? `, 발견 ${res.found}건` : ''}`);

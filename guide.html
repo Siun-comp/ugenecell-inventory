@@ -89,6 +89,7 @@
 <div class="wrap">
 <nav class="toc">
   <b>목차</b>
+  <a href="#quick">이럴 땐 이렇게</a>
   <a href="#start">1. 시작하기</a>
   <a href="#basics">2. 기본 개념</a>
   <a href="#screens">3. 메뉴 한눈에 보기</a>
@@ -107,6 +108,22 @@
 </nav>
 
 <main>
+<!-- 빠른 시작 -->
+<section id="quick">
+  <h2>이럴 땐 이렇게 <small style="font-weight:400;color:var(--muted);font-size:14px">— 전체를 읽지 않아도 됩니다</small></h2>
+  <table class="quick">
+    <tr><th>상황</th><th>할 일</th><th>설명</th></tr>
+    <tr><td>택배가 도착했다</td><td>주문한 것이면 <span class="menu">주문</span> → 주문 중 → <span class="btn">입고</span><br>아니면 <span class="menu">입고</span></td><td><a href="#orders">8. 주문</a> · <a href="#receive">4. 입고</a></td></tr>
+    <tr><td>실험용 시약을 꺼낸다</td><td><span class="btn">스캔 출고</span> (바코드) 또는 <span class="btn">FEFO 출고</span></td><td><a href="#issue">5. 출고</a></td></tr>
+    <tr><td>시약을 여러 튜브로 나눈다</td><td><span class="menu">재고 현황</span> → 작업 메뉴 → <b>소분</b></td><td><a href="#issue">5. 소분</a></td></tr>
+    <tr><td>구매할 물품이 있다</td><td><span class="menu">주문</span> → <span class="btn p">주문 요청</span></td><td><a href="#orders">8. 주문</a></td></tr>
+    <tr><td>냉동고 수량이 맞지 않는다</td><td><span class="menu">실사</span> (한 개만이면 작업 메뉴 → 실사 조정)</td><td><a href="#count">9. 실사</a></td></tr>
+    <tr><td>만료 시약을 발견했다</td><td><span class="menu">경고함</span> 또는 재고 현황 → 작업 메뉴 → <b>폐기</b></td><td><a href="#alerts">7. 경고함</a> · <a href="#issue">5. 폐기</a></td></tr>
+    <tr><td>어디에 있는지 찾고 싶다</td><td><span class="menu">재고 현황</span>에서 검색 (초성 가능)</td><td><a href="#stock">6. 재고 현황</a></td></tr>
+    <tr><td>비밀번호를 잊었다</td><td>관리자에게 <b>임시 비밀번호</b> 요청</td><td><a href="#start">1. 시작하기</a></td></tr>
+  </table>
+</section>
+
 <!-- 1 -->
 <section id="start">
   <h2><span class="no">1</span>시작하기</h2>
@@ -271,7 +288,8 @@
   <ul>
     <li>진행 상황은 <b>이 브라우저에 자동 저장</b>됩니다. <span class="btn">나가기</span> 후 <span class="btn">이어서 하기</span>로 계속할 수 있습니다(같은 기기 · 같은 브라우저).</li>
     <li>확인하지 않은 항목은 바꾸지 않습니다.</li>
-    <li>반영은 <b>셀 때 본 차이만큼</b>만 적용됩니다. 실사 도중 다른 사람이 출고한 내역은 그대로 유지됩니다.</li>
+    <li>반영은 <b>셀 때 본 차이만큼</b>만 적용됩니다. 실사를 시작한 뒤 <b>입출고가 있었던 항목은 반영하지 않고</b>, 장부 수량을 새로 불러와 <b>"다시 세기"</b>로 표시합니다. 그 항목만 다시 세고 반영하면 됩니다.</li>
+    <li>실사 중인 위치에서 다른 사람이 입출고하려고 하면 "<b>실사 진행 중</b>" 확인 창이 뜹니다(막지는 않음). 4시간 동안 실사 화면을 열지 않으면 안내가 사라집니다.</li>
     <li>실사 기록은 <span class="btn">엑셀</span>로 받을 수 있고, 위치마다 마지막 실사일이 표시됩니다.</li>
   </ul>
 </section>

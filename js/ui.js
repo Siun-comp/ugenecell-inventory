@@ -146,6 +146,16 @@ export function modal({ title, body, submitLabel = '확인', cancelLabel = '취�
 export async function confirmBox(title, message, { danger = false, label = '확인' } = {}) {
   return !!(await modal({ title, body: `<p>${message}</p>`, submitLabel: label, danger, onSubmit: () => true }));
 }
+// 다른 사람이 실사 중인 위치에서 입출고하면 한 번 확인 (막지는 않음. 실사 쪽은 제출할 때 다시 세도록 안내됨)
+export async function confirmNotCounting(locationIds) {
+  const ids = [...new Set((locationIds || []).map(Number).filter((x) => x > 0))];
+  if (!ids.length) return true;
+  let list = [];
+  try { list = await store.api.rpc('active_stocktakes', { p_locations: ids }); } catch { return true; }   // 확인 못 하면 그냥 진행
+  if (!list?.length) return true;
+  const who = list.map((s) => `<b>${esc(s.location)}</b> — ${esc(s.user_name || '')}님, ${fmtDateTime(s.started_at)} 시작`).join('<br>');
+  return confirmBox('실사 진행 중인 위치', `${who}<br><br>지금 입출고하면 그 실사에서 이 항목을 다시 세야 할 수 있습니다. 계속할까요?`, { label: '계속' });
+}
 // 수량 칸에 바코드가 찍히거나 자릿수를 잘못 넣은 경우를 걸러내기 위한 확인 (막지는 않음)
 export const LARGE_QTY = 100000;
 export async function confirmLargeQty(qty, unit = '') {

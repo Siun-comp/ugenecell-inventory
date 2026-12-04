@@ -431,7 +431,7 @@ test('Lot 추적: 소분 하위 Lot·상태 분리·같은 Lot 번호를 한 흐
   assert.ok((await t.rpc('search_lots', { p_q: '표준' })).every((x) => x.name === '표준 DNA'));
 });
 
-test('실사: 일치·미기록 사용(출고)·파손(실사조정)·추가 발견, 실사 중 다른 출고를 덮어쓰지 않음', async () => {
+test('실사: 일치·미기록 사용(출고)·파손(실사조정)·추가 발견', async () => {
   const t = await setupDb();
   const fz = await t.loc('냉동고 > 1칸'), fz2 = await t.loc('냉동고 > 2칸'), shelf = await t.loc('선반');
   const freezer = (await t.rpc('bootstrap')).locations.find((l) => l.path === '냉동고').id;
@@ -441,17 +441,16 @@ test('실사: 일치·미기록 사용(출고)·파손(실사조정)·추가 발
   const lb = await t.rpc('receive', { p: { product_id: pB, lot_no: 'LB', qty: 5, location_id: fz2 } });
   const lc = await t.rpc('receive', { p: { product_id: pB, lot_no: 'LC', qty: 3, location_id: fz2 } });
   await t.rpc('receive', { p: { product_id: pA, lot_no: 'OUT', qty: 1, location_id: shelf } });
-  // 실사 화면을 연 뒤(장부 A=10) 다른 사람이 1개 출고 → 현재 9
-  await t.rpc('consume', { p_lot: la, p_location: fz, p_qty: 1 });
+  // (실사 도중 입출고가 있었던 경우는 tests/stocktake-orders.test.mjs)
   const res = await t.rpc('submit_stocktake', { p: { location_id: freezer, note: '12월 정기',
     items: [
-      { lot_id: la, location_id: fz, expected: 10, counted: 8, reason: '미기록 사용' },   // -2 → 출고 2 (9 → 7)
+      { lot_id: la, location_id: fz, expected: 10, counted: 8, reason: '미기록 사용' },   // -2 → 출고 2 (10 → 8)
       { lot_id: lb, location_id: fz2, expected: 5, counted: 4, reason: '파손/분실', note: '튜브 깨짐' }, // -1 → 실사조정
       { lot_id: lc, location_id: fz2, expected: 3, counted: 3 },                         // 일치
     ],
     found: [{ product_id: pB, lot_no: 'NEW', qty: 2, location_id: fz2, note: '뒤쪽에서 발견' }] } });
   assert.deepEqual([res.checked, res.diffs, res.found, res.consumed, res.adjusted], [3, 2, 1, 1, 1]);
-  assert.equal(await t.qtyAt(la, fz), 7, '실사 중 다른 출고(1)를 덮어쓰지 않음');
+  assert.equal(await t.qtyAt(la, fz), 8);
   assert.equal(await t.qtyAt(lb, fz2), 4);
   const tx = await t.rpc('list_transactions', {});
   const out = tx.find((x) => x.type === '출고' && x.purpose === '실사 확인');
@@ -467,7 +466,7 @@ test('실사: 일치·미기록 사용(출고)·파손(실사조정)·추가 발
   assert.equal((await t.rpc('list_stocktakes', {}))[0].diffs, 2);
   // 범위 밖 / 사유 누락 거부, 기록 수정 불가
   await rejects(t.rpc('submit_stocktake', { p: { location_id: freezer, items: [{ lot_id: la, location_id: shelf, expected: 1, counted: 1 }] } }), /범위 밖/);
-  await rejects(t.rpc('submit_stocktake', { p: { location_id: freezer, items: [{ lot_id: la, location_id: fz, expected: 7, counted: 6 }] } }), /사유/);
+  await rejects(t.rpc('submit_stocktake', { p: { location_id: freezer, items: [{ lot_id: la, location_id: fz, expected: 8, counted: 7 }] } }), /사유/);
   await rejects(t.db.query(`update public.stocktakes set note = 'x'`), /수정하거나 삭제할 수 없습니다/);
   assert.ok(await t.ledgerOk());
 });

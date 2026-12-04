@@ -1,10 +1,21 @@
 // 주문 요청 / 발주 관리
 import { store, availableOf, stockText, esc, $, $$, fmtQty, fmtDate, fmtDateTime, today, options, categoryNames, STATUSES, locationOptions,
-  modal, confirmBox, confirmLargeQty, toast, debounce, downloadXlsx, refreshAlertBadge } from '../ui.js';
+  modal, confirmBox, confirmLargeQty, confirmNotCounting, toast, debounce, downloadXlsx, refreshAlertBadge } from '../ui.js';
 import { icon } from '../icons.js';
 import { scanButton, attachScan } from '../scanner.js';
 import { attachProductPicker } from '../picker.js';
 import { exportOrders } from '../exports.js';
+
+// 주문 목록의 재고 표시: 경고함·재고 부족 판단과 같은 '사용 가능'(만료·보류·폐기대기 제외) 기준
+function orderStock(o) {
+  if (o.stock_total === null || o.stock_total === undefined) return '';
+  const total = Number(o.stock_total), avail = Number(o.stock_available ?? o.stock_total);
+  const low = Number(o.min_stock) > 0 && avail <= Number(o.min_stock);
+  return ` · 사용 가능 <b class="${low ? 'low' : ''}">${fmtQty(avail)}</b> ${esc(o.unit)}`
+    + (Math.abs(total - avail) > 1e-9 ? ` (총 ${fmtQty(total)})` : '')
+    + (Number(o.min_stock) > 0 ? ` · 최소 ${fmtQty(o.min_stock)}` : '')
+    + (Number(o.incoming) > 0 ? ` · 입고 예정 ${fmtQty(o.incoming)}` : '');
+}
 
 const api = () => store.api;
 const isAdmin = () => store.me?.role === 'admin';
@@ -124,6 +135,7 @@ async function receiveOrder(o) {
       if (qty > remain + 1e-9 && !(await confirmBox('주문 수량 초과',
         `남은 수량은 <b>${fmtQty(remain)} ${esc(o.unit)}</b> 인데 <b>${fmtQty(qty)} ${esc(o.unit)}</b> 을(를) 입고하려고 합니다. 맞습니까?`, { label: '그대로 입고' }))) return false;
       if (!(await confirmLargeQty(qty, o.unit))) return false;
+      if (!(await confirmNotCounting([d.location_id]))) return false;
       return api().rpc('receive_order', { p_order: o.id, p: {
         qty, lot_no: d.lot_no, expiry_date: d.expiry_date, location_id: Number(d.location_id), status: d.status, note: d.note } });
     },
@@ -151,7 +163,7 @@ async function placeOrders(list) {
         ${list.map((o) => `<tr data-id="${o.id}">
           <td class="card-title"><b>${esc(o.item_name)}</b> ${o.urgency === '긴급' ? '<span class="badge red">긴급</span>' : ''}
             ${counts.get(dupKey(o)) > 1 ? '<span class="badge orange" title="같은 제품 요청이 여러 건입니다. 합칠지 확인하세요.">중복 요청</span>' : ''}
-            <div class="muted small">${esc(o.company)} · ${esc(o.cat_no)}${o.stock_total !== null && o.stock_total !== undefined ? ` · 현재고 ${fmtQty(o.stock_total)}` : ''}</div></td>
+            <div class="muted small">${esc(o.company)} · ${esc(o.cat_no)}${orderStock(o)}</div></td>
           <td data-label="요청" class="small">${esc(o.requester || '')} · ${fmtQty(o.qty)} ${esc(o.unit)}${o.reason ? `<div class="muted">${esc(o.reason)}</div>` : ''}</td>
           <td data-label="발주 수량 (${esc(o.unit)})" class="num"><input class="qty-in" data-f="qty" type="number" step="any" min="0" value="${o.qty}" inputmode="decimal"></td>
           <td data-label="단가(원)" class="num"><input class="qty-in" data-f="unit_price" type="number" step="any" min="0" value="${o.unit_price ?? ''}" inputmode="decimal"></td>
@@ -328,7 +340,7 @@ export async function render(root) {
           ${pick ? `<td class="pick-cell"><input type="checkbox" class="o-pick" ${sel.has(o.id) ? 'checked' : ''} aria-label="선택"></td>` : ''}
           <td data-label="상태">${orderBadge(o.status)} ${o.urgency === '긴급' ? '<span class="badge red">긴급</span>' : ''}<div class="muted small">#${o.id}</div></td>
           <td data-label="품목" class="card-title"><b>${esc(o.item_name)}</b>${o.product_id ? '' : ' <span class="badge gray">신규</span>'}
-            <div class="muted small">${esc(o.company)} · ${esc(o.cat_no)}${o.stock_total !== null && o.stock_total !== undefined ? ` · 현재고 ${fmtQty(o.stock_total)}${o.min_stock > 0 ? '/' + fmtQty(o.min_stock) : ''}` : ''}</div></td>
+            <div class="muted small">${esc(o.company)} · ${esc(o.cat_no)}${orderStock(o)}</div></td>
           <td data-label="수량" class="num"><b>${fmtQty(o.qty)}</b> ${esc(o.unit)}${Number(o.received_qty) > 0 ? `<div class="muted small">입고 ${fmtQty(o.received_qty)}</div>` : ''}</td>
           <td data-label="요청" class="small">${esc(o.requester || '')}<div class="muted">${fmtDate(o.requested_at)}</div>${o.reason ? `<div class="muted">${esc(o.reason)}</div>` : ''}</td>
           <td data-label="발주" class="small">${o.orderer ? `${esc(o.orderer)} · ${fmtDate(o.ordered_at)}` : '-'}${o.vendor ? `<div class="muted">${esc(o.vendor)}${o.po_no ? ' · ' + esc(o.po_no) : ''}</div>` : ''}${o.expected_date ? `<div class="muted">도착예정 ${esc(fmtDate(o.expected_date))}</div>` : ''}</td>
